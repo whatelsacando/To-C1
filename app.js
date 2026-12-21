@@ -1100,6 +1100,8 @@ function viewSet() {
   <p class="note">Included in AI prompts whenever your writing is checked or custom questions are generated.</p>
   <textarea id="set-profile" style="min-height:170px">${esc(SET.profile)}</textarea>
   <div class="row"><button class="btn ghost" data-a="set-profile-save">Save profile</button></div>
+  <h2>Cloud sync</h2>
+  <div id="sync-box"></div>
   <h2>Data backup</h2>
   <p class="note">Export a backup once a month. Your API key is never included in backups.</p>
   <div class="row"><button class="btn ghost" data-a="export">Export backup</button><label class="btn ghost" style="cursor:pointer">Restore / import<input id="import" type="file" accept="application/json,.json" style="display:none"></label></div>
@@ -1162,6 +1164,7 @@ function render() {
   $('#tabs').innerHTML = `<div class="tabbar-in">${TABS.map(([k, l]) => `<button data-a="tab" data-v="${k}" ${t === k ? 'aria-current="page"' : ''}>${ICON[k]}<span>${l}</span></button>`).join('')}</div>`;
   document.body.classList.toggle('hide-tabs', isSubFlow());
   syncPlayer();
+  if (window.syncUI) window.syncUI();
 }
 
 function go(tab) { V.tab = tab; V.view = null; V.error = null; V.tmp.logQuiz = false; V.prevTab = tab === 'set' ? V.prevTab : tab; render(); window.scrollTo(0, 0); }

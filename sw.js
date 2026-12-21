@@ -1,4 +1,4 @@
-const CACHE = 'english-coach-v10';
+const CACHE = 'english-coach-v11';
 const FILES = ['./', './index.html', './app.js', './bank.js', './sync.js', './firebase.js', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

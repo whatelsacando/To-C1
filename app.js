@@ -239,11 +239,21 @@ function friendlyError(status, msg) {
   if (status === 403) return 'This API key is not permitted to use the Gemini API. Create a new key in Google AI Studio.';
   if (status === 404) return 'Model "' + SET.model + '" was not found. Open Settings, tap "Save & test connection", and choose another model.';
   if (status === 429) return 'Free quota reached. Wait a minute and try again, or switch to a "lite" model in Settings.';
-  if (status >= 500) return 'Gemini server is busy right now. Try again shortly.';
+  if (status >= 500) return 'Gemini server is busy right now (error ' + status + '). Try again in a few minutes.';
   return 'Request failed (' + status + '): ' + msg.slice(0, 200);
 }
 
-async function gemini({prompt, parts = [], json = false, tools = null, sys = true}) {
+async function gemini(opts) {
+  let last;
+  const lite = (SET.models || []).find(n => /flash-lite/.test(n) && !/preview|exp/.test(n) && n !== SET.model);
+  const plan = [[SET.model, 0], [SET.model, 2000], [SET.model, 5000]].concat(lite ? [[lite, 0]] : []);
+  for (const [m, wait] of plan) {
+    if (wait) await new Promise(r => setTimeout(r, wait));
+    try { return await gemini1(opts, m); } catch (e) { last = e; if (!e.retry) throw e; }
+  }
+  throw last;
+}
+async function gemini1({prompt, parts = [], json = false, tools = null, sys = true}, model) {
   if (!SET.key) throw new Error('This feature requires a Gemini API key. Add one in Settings.');
   const body = {contents: [{role: 'user', parts: [...parts, {text: prompt}]}], generationConfig: {}};
   if (sys) body.systemInstruction = {parts: [{text: coachSystem()}]};
@@ -252,13 +262,13 @@ async function gemini({prompt, parts = [], json = false, tools = null, sys = tru
   const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 120000);
   let r, d;
   try {
-    r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(SET.model) + ':generateContent', {
+    r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
       method: 'POST', headers: {'content-type': 'application/json', 'x-goog-api-key': SET.key}, body: JSON.stringify(body), signal: ctl.signal});
     d = await r.json().catch(() => ({}));
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? 'AI took too long to respond. Please try again.' : 'Could not connect. Check your internet connection.');
   } finally { clearTimeout(timer); }
-  if (!r.ok) throw new Error(friendlyError(r.status, d.error && d.error.message));
+  if (!r.ok) { const er = new Error(friendlyError(r.status, d.error && d.error.message)); er.retry = r.status >= 500; throw er; }
   const c = d.candidates && d.candidates[0];
   const text = ((c && c.content && c.content.parts) || []).filter(p => !p.thought && p.text).map(p => p.text).join('');
   if (!text) throw new Error(c && c.finishReason === 'SAFETY' ? 'AI declined to process this text. Try different text.' : 'AI returned an empty response. Try again.');
@@ -1556,15 +1566,25 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
         .filter(n => /^gemini/.test(n) && !/(tts|image|live|audio|embed|transcribe|robotics|computer|native)/i.test(n));
       let chosen = candidateModel;
       if (ms.length && !ms.includes(chosen)) chosen = ms.find(n => n === 'gemini-flash-latest') || ms.find(n => /flash/.test(n) && !/lite|preview|exp/.test(n)) || ms[0];
-      const tr = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(chosen) + ':generateContent', {
-        method: 'POST', headers: {'content-type': 'application/json', 'x-goog-api-key': candidateKey},
-        body: JSON.stringify({contents: [{role: 'user', parts: [{text: 'Reply with OK.'}]}]})
-      }).catch(() => { throw new Error('Could not connect. Check your internet connection.'); });
-      const td = await tr.json().catch(() => ({}));
-      if (!tr.ok) throw new Error(friendlyError(tr.status, td.error && td.error.message));
       SET.key = candidateKey; SET.model = chosen; if (ms.length) SET.models = ms;
       V.tmp.keyInput = null; saveSet();
-      toast('Connected! Model: ' + SET.model);
+      const tries = [chosen, ...ms.filter(n => n !== chosen && /lite/.test(n) && !/preview|exp/.test(n)).slice(0, 2), ...ms.filter(n => n !== chosen && /flash/.test(n) && !/lite|preview|exp/.test(n)).slice(0, 1)];
+      let lastMsg = '';
+      for (const m of [...new Set(tries)]) {
+        V.busy = 'Testing ' + m + '...'; render();
+        const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 30000);
+        try {
+          const tr = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
+            method: 'POST', headers: {'content-type': 'application/json', 'x-goog-api-key': candidateKey}, signal: ctl.signal,
+            body: JSON.stringify({contents: [{role: 'user', parts: [{text: 'Reply with OK.'}]}]})});
+          const td = await tr.json().catch(() => ({}));
+          if (tr.ok) { SET.model = m; saveSet(); toast('Connected! Model: ' + m); return; }
+          lastMsg = friendlyError(tr.status, td.error && td.error.message) + (td.error && td.error.message ? ' (' + td.error.message.slice(0, 120) + ')' : '');
+          if (tr.status === 400 || tr.status === 403) { SET.key = ''; saveSet(); throw new Error(lastMsg); }
+        } catch (e) { if (!SET.key) throw e; lastMsg = lastMsg || (e.name === 'AbortError' ? 'The model took too long to answer.' : 'Could not connect.'); }
+        finally { clearTimeout(tm); }
+      }
+      throw new Error('Your key is valid and saved ✓. But Gemini could not answer the test right now: ' + lastMsg + ' AI features will work once Google\'s servers recover. Try again later, or pick a "lite" model below.');
     });
   },
   'set-key-del': () => { if (!confirm('Remove API key from this device?')) return; SET.key = ''; V.tmp.keyInput = null; saveSet(); render(); },

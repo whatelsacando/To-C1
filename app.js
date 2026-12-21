@@ -903,12 +903,23 @@ function viewRead() {
   }).join('') : '<div class="empty">No readings saved yet. Add a news article or photo of a book page to start practising.</div>'}</div>`;
 }
 
+function cdCard(b) {
+  const ls = b.sets.filter(x => x.audio && x.cd);
+  if (!ls.length) return '';
+  const ix = AIDX(), cds = [...new Set(ls.map(x => x.cd))].sort();
+  return `<div class="card"><h3>🎧 Listening audio</h3><p class="r">Import a whole CD at once: open the CD folder, select all its tracks, and the app sorts them into the right sets. Stored on this device only.</p>
+  <div class="cdg">${cds.map(c => { const st = ls.filter(x => x.cd === c), done = st.filter(x => ix[x.id]).length;
+    return `<label class="btn ${done === st.length ? 'saved' : 'line'} sm">${done === st.length ? '✓ ' : ''}CD ${c} <span class="note" style="font-weight:600">${done}/${st.length} sets</span><input class="cd-file" data-cd="${c}" type="file" accept="audio/*,.mp3,.m4a,.wav" multiple style="display:none"></label>`; }).join('')}</div>
+  <p class="note" style="margin:8px 0 0">CD 5–7 hold the Complete Tests and Appendix, which are not in the app yet.</p></div>`;
+}
+
 function viewBook() {
   const b = BOOKS.find(x => x.id === V.view.id);
   if (!b) { V.view = null; return viewRead(); }
   const sc = S.bookScores || {};
   let lastSec = null;
   return `${backBtn('Reading')}<h1 style="font-size:26px">${esc(b.title)}</h1><p class="sub">Questions from your imported book. Listening uses the book's official answer key; Structure and Reading keys are custom-made, so double-check if anything looks unusual.</p>
+  ${cdCard(b)}
   ${b.sets.map(x => { const h = x.sec !== lastSec ? `<h2>${esc(x.sec || '')}</h2>` : ''; lastSec = x.sec; const r = sc[x.id];
     return h + `<div class="card tap" role="button" tabindex="0" data-a="book-set" data-id="${esc(x.id)}"><div class="tap-body"><h3>${esc(x.title)}</h3><p class="r">${x.items.length} Qs${x.page ? ' · p. ' + esc(x.page) : ''}${r ? ` · last ${r.ok}/${r.n} (${esc(fmtDate(r.d))})` : ''}</p></div><span class="chev" aria-hidden="true">›</span></div>`; }).join('')}
   <div class="row" style="margin-top:20px"><button class="btn danger" data-a="book-del" data-id="${esc(b.id)}">Remove book from device</button></div>`;
@@ -1110,7 +1121,9 @@ function isSubFlow() {
 /* ---------- Listening audio (stored on this phone only, IndexedDB) ---------- */
 const ADB = () => new Promise((res, rej) => { const r = indexedDB.open('ec-audio', 1); r.onupgradeneeded = () => r.result.createObjectStore('tracks'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
 async function audGet(id) { const db = await ADB(); return new Promise(res => { const r = db.transaction('tracks').objectStore('tracks').get(id); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null); }); }
-async function audPut(id, v) { const db = await ADB(); return new Promise((res, rej) => { const t = db.transaction('tracks', 'readwrite'); v == null ? t.objectStore('tracks').delete(id) : t.objectStore('tracks').put(v, id); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
+const AIDX = () => { try { return JSON.parse(localStorage.getItem('ec_audio_idx') || '{}'); } catch { return {}; } };
+async function audPut(id, v) { const ix = AIDX(); if (v == null) delete ix[id]; else ix[id] = v.length; localStorage.setItem('ec_audio_idx', JSON.stringify(ix)); return audPut0(id, v); }
+async function audPut0(id, v) { const db = await ADB(); return new Promise((res, rej) => { const t = db.transaction('tracks', 'readwrite'); v == null ? t.objectStore('tracks').delete(id) : t.objectStore('tracks').put(v, id); t.oncomplete = () => res(); t.onerror = () => rej(t.error); }); }
 const PL = {set: null, tracks: null, url: null, i: 0};
 function curListenSet() {
   let sid = null;
@@ -1128,9 +1141,9 @@ function plDraw() {
   const tr = PL.tracks;
   el.innerHTML = tr && tr.length ? `<div class="plr">${tr.length > 1 ? `<select id="pl-sel" aria-label="Track">${tr.map((t, k) => `<option value="${k}" ${k === PL.i ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : `<div class="note" style="margin:0 0 4px">🎧 ${esc(tr[0].name)}</div>`}<audio id="pl-a" controls preload="metadata" playsinline></audio>
     <div class="plb"><button class="btn line sm" data-a="pl-back">⟲ 5s</button><label class="btn line sm">Replace<input id="pl-file" type="file" accept="audio/*,.mp3,.m4a,.wav" multiple style="display:none"></label><button class="btn line sm" data-a="pl-del">Remove</button></div></div>`
-    : `<div class="plr plx"><div class="note" style="margin:0">🎧 No audio yet. ${esc(st.track || '')} You can pick several files at once. Stored on this phone only.</div><label class="btn line sm">Import MP3<input id="pl-file" type="file" accept="audio/*,.mp3,.m4a,.wav" multiple style="display:none"></label></div>`;
+    : `<div class="plr plx"><div class="note" style="margin:0">🎧 No audio yet. ${esc(st.track || '')} You can pick several files at once. Stored on this device only.</div><label class="btn line sm">Import MP3<input id="pl-file" type="file" accept="audio/*,.mp3,.m4a,.wav" multiple style="display:none"></label></div>`;
   el.classList.toggle('stk', !!(tr && tr.length));
-  if (tr && tr.length) { const a = $('#pl-a'); if (PL.url) URL.revokeObjectURL(PL.url); PL.url = URL.createObjectURL(new Blob([tr[PL.i].buf], {type: tr[PL.i].type || 'audio/mpeg'})); a.src = PL.url; }
+  if (tr && tr.length) { const a = $('#pl-a'); if (PL.url) URL.revokeObjectURL(PL.url); PL.url = URL.createObjectURL(new Blob([tr[PL.i].buf], {type: tr[PL.i].type || 'audio/mpeg'})); a.src = PL.url; a.onended = () => { if (!PL.tracks || PL.i >= PL.tracks.length - 1) return; PL.i++; const t = PL.tracks[PL.i]; if (PL.url) URL.revokeObjectURL(PL.url); PL.url = URL.createObjectURL(new Blob([t.buf], {type: t.type || 'audio/mpeg'})); a.src = PL.url; a.play().catch(() => {}); const sel = $('#pl-sel'); if (sel) sel.value = PL.i; }; }
 }
 async function syncPlayer() {
   const el = $('#player'); if (!el) return;
@@ -1623,6 +1636,26 @@ document.addEventListener('input', e => {
   else if (k === 'vuse') V.tmp.vuseText = el.value;
 });
 document.addEventListener('change', async e => {
+  if (e.target.classList && e.target.classList.contains('cd-file')) {
+    const cd = +e.target.dataset.cd, fs = [...e.target.files]; if (!fs.length) return;
+    const num = f => { const m = f.name.replace(/\.[^.]+$/, '').match(/(\d+)(?!.*\d)/); return m ? +m[1] : null; };
+    const b = BOOKS.find(x => V.view && x.id === V.view.id) || BOOKS[0];
+    const sets = b.sets.filter(x => x.audio && x.cd === cd);
+    let n = 0, miss = [];
+    toast('Saving CD ' + cd + ' audio...');
+    try {
+      for (const st of sets) {
+        const pick = st.cdt.map(t => fs.find(f => num(f) === t)).filter(Boolean);
+        if (pick.length !== st.cdt.length) { miss.push(st.title); continue; }
+        const tr = []; for (const f of pick) tr.push({name: 'CD ' + cd + ' · ' + f.name.replace(/\.[^.]+$/, ''), type: f.type, buf: await f.arrayBuffer()});
+        await audPut(st.id, tr); n++;
+      }
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      PL.set = null; render();
+      toast(miss.length ? `CD ${cd}: ${n} sets saved. Missing tracks for ${miss.length} set(s) — select all tracks in the folder.` : `CD ${cd}: audio saved for ${n} sets.`);
+    } catch (err) { toast('Could not save audio: ' + (err.message || err)); }
+    return;
+  }
   if (e.target.id === 'pl-sel') { PL.i = +e.target.value; plDraw(); return; }
   if (e.target.id === 'pl-file') {
     const fs = [...e.target.files].sort((x, y) => x.name.localeCompare(y.name, undefined, {numeric: true})); if (!fs.length || !PL.set) return;

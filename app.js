@@ -1,10 +1,11 @@
 'use strict';
-/* English Coach (To-C1): Personal B2->C1 practice app. All data stays in localStorage. API key is never stored in code. */
+/* English Coach (To-C1): Personal B2->C1 desktop & mobile web app (v12: Option B layout + Listening + Cloud Sync). All data stays in localStorage/IndexedDB. API key is never stored in code. */
 
 const K_STATE = 'ec_state_v1', K_SET = 'ec_settings_v1', K_DRAFT = 'ec_drafts_v1', K_BOOK = 'ec_books_v1';
 const STEP_SEC = [180, 300, 240, 180];
 const STEP_NAME = ['Grammar review', 'Error identification', 'Sentence production', 'Self-correction'];
 const CAT_KEYS = Object.keys(CATS);
+const DEFAULT_MODEL = 'gemini-flash-lite-latest';
 const DEFAULT_PROFILE = 'Indonesian learner, about B2 (upper-intermediate), aiming for C1 and IELTS 7.5+. Strong reading and spontaneous communication; main weakness is grammatical accuracy in spontaneous writing (auxiliary verbs, verb patterns, word forms, prepositions) and grammatical error identification. Interests: AI, business development, sustainability, academic research, project management, technology.';
 
 // Curated mixed-format questions for Timed Mock Test (works offline even without imported books)
@@ -47,12 +48,32 @@ const fmtT = s => (s < 0 ? '+' : '') + Math.floor(Math.abs(s) / 60) + ':' + Stri
 const fmtClock = s => { s = Math.max(0, Math.floor(s)); return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); };
 const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 
+function trimPassage(text, maxChars) {
+  const s = String(text || '').trim();
+  if (s.length <= maxChars) return s;
+  const cut = s.slice(0, maxChars);
+  const lastStop = Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf('. '));
+  return lastStop > maxChars * 0.65 ? cut.slice(0, lastStop + 1).trim() : cut.trim();
+}
+
+function pickPreferredModel(ms) {
+  if (!ms || !ms.length) return DEFAULT_MODEL;
+  return ms.find(n => /flash-lite-latest/i.test(n))
+    || ms.find(n => /2\.5-flash-lite/i.test(n) && !/preview|exp/i.test(n))
+    || ms.find(n => /flash-lite/i.test(n) && !/preview|exp/i.test(n))
+    || ms.find(n => /flash-lite/i.test(n))
+    || ms.find(n => /2\.0-flash/i.test(n) && !/preview|exp/i.test(n))
+    || ms.find(n => n === 'gemini-flash-latest')
+    || ms.find(n => /flash/i.test(n) && !/preview|exp/i.test(n))
+    || ms[0];
+}
+
 function fresh() {
   return {start: today(), days: {}, stats: {}, hist: [], log: [], vocab: [], mats: [], writes: [], weekOrder: null, diagResult: null, quizzes: {}, session: null};
 }
 let S, SET, DRF, BOOKS;
 try { S = Object.assign(fresh(), JSON.parse(localStorage.getItem(K_STATE) || '{}')); } catch { S = fresh(); }
-try { SET = Object.assign({key: '', model: 'gemini-flash-latest', models: [], profile: DEFAULT_PROFILE}, JSON.parse(localStorage.getItem(K_SET) || '{}')); } catch { SET = {key: '', model: 'gemini-flash-latest', models: [], profile: DEFAULT_PROFILE}; }
+try { SET = Object.assign({key: '', model: DEFAULT_MODEL, models: [], profile: DEFAULT_PROFILE}, JSON.parse(localStorage.getItem(K_SET) || '{}')); } catch { SET = {key: '', model: DEFAULT_MODEL, models: [], profile: DEFAULT_PROFILE}; }
 try { DRF = Object.assign({wText: '', wKind: 'casual', addTitle: '', addText: ''}, JSON.parse(localStorage.getItem(K_DRAFT) || '{}')); } catch { DRF = {wText: '', wKind: 'casual', addTitle: '', addText: ''}; }
 try { BOOKS = JSON.parse(localStorage.getItem(K_BOOK) || '[]'); } catch { BOOKS = []; }
 
@@ -147,14 +168,23 @@ function diffShortSnippet(orig, fixed) {
   return {wrong: dels.join(' ') || '(missing)', right: ins.join(' ') || '(remove extra word)'};
 }
 
-// Ephemeral UI state (IELTS timer included so focus/scroll aren't lost)
+// Ephemeral UI state (includes AbortController, elapsed loading timer, retry closure, IELTS timer, and Option B toggles)
 const V = {
-  tab: 'home', view: null, busy: null, error: null,
+  tab: 'home', view: null,
+  busy: null, busyAt: 0, error: null,
+  ctl: null, cancelled: false, lastRun: null,
   tmp: {
     ieltsSec: 40 * 60, ieltsRun: false, ieltsEnd: null,
-    mockLen: 10
+    mockLen: 10,
+    showAllCats: false,
+    planOpen: false
   }
 };
+
+function clearRunState() {
+  if (V.ctl) { V.cancelled = true; try { V.ctl.abort(); } catch {} V.ctl = null; }
+  V.busy = null; V.busyAt = 0; V.error = null; V.lastRun = null;
+}
 
 /* ---------- Question Bank Helpers ---------- */
 const itemFrom = (arr, prefix) => arr.map((r, i) => ({id: prefix + i, cat: r[0], s: r[1], fix: r[2] == null ? null : [].concat(r[2]), why: r[3]}));
@@ -237,10 +267,24 @@ function friendlyError(status, msg) {
   msg = msg || '';
   if (status === 400 && /api key/i.test(msg)) return 'Invalid API key. Double-check your key in Settings (copy it again from Google AI Studio).';
   if (status === 403) return 'This API key is not permitted to use the Gemini API. Create a new key in Google AI Studio.';
-  if (status === 404) return 'Model "' + SET.model + '" was not found. Open Settings, tap "Save & test connection", and choose another model.';
-  if (status === 429) return 'Free quota reached. Wait a minute and try again, or switch to a "lite" model in Settings.';
-  if (status >= 500) return 'Gemini server is busy right now (error ' + status + '). Try again in a few minutes.';
+  if (status === 404) return 'Model "' + SET.model + '" was not found. Open Settings, click "Save & test connection", and choose another model.';
+  if (status === 429) return 'Free quota reached. Wait a minute and retry, or switch to a "flash-lite" model in Settings.';
+  if (status >= 500) return 'Gemini server is busy right now (error ' + status + '). Try again shortly.';
   return 'Request failed (' + status + '): ' + msg.slice(0, 200);
+}
+
+function waitAbortable(ms) {
+  return new Promise((res, rej) => {
+    if (V.cancelled) { const ce = new Error('CANCELLED'); ce.isCancel = true; return rej(ce); }
+    const ctl = new AbortController();
+    V.ctl = ctl;
+    const t = setTimeout(() => { if (V.ctl === ctl) V.ctl = null; res(); }, ms);
+    ctl.signal.addEventListener('abort', () => {
+      clearTimeout(t);
+      if (V.ctl === ctl) V.ctl = null;
+      const ce = new Error('CANCELLED'); ce.isCancel = true; rej(ce);
+    }, {once: true});
+  });
 }
 
 async function gemini(opts) {
@@ -248,8 +292,9 @@ async function gemini(opts) {
   const lite = (SET.models || []).find(n => /flash-lite/.test(n) && !/preview|exp/.test(n) && n !== SET.model);
   const plan = [[SET.model, 0], [SET.model, 2000], [SET.model, 5000]].concat(lite ? [[lite, 0]] : []);
   for (const [m, wait] of plan) {
-    if (wait) await new Promise(r => setTimeout(r, wait));
-    try { return await gemini1(opts, m); } catch (e) { last = e; if (!e.retry) throw e; }
+    if (V.cancelled) { const ce = new Error('CANCELLED'); ce.isCancel = true; throw ce; }
+    if (wait) await waitAbortable(wait);
+    try { return await gemini1(opts, m); } catch (e) { last = e; if (e.isCancel || !e.retry) throw e; }
   }
   throw last;
 }
@@ -259,15 +304,24 @@ async function gemini1({prompt, parts = [], json = false, tools = null, sys = tr
   if (sys) body.systemInstruction = {parts: [{text: coachSystem()}]};
   if (json) body.generationConfig.responseMimeType = 'application/json';
   if (tools) body.tools = tools;
-  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 120000);
+  const ctl = new AbortController();
+  V.ctl = ctl;
+  V.cancelled = false;
+  const timer = setTimeout(() => ctl.abort(), 75000);
   let r, d;
   try {
     r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent', {
       method: 'POST', headers: {'content-type': 'application/json', 'x-goog-api-key': SET.key}, body: JSON.stringify(body), signal: ctl.signal});
     d = await r.json().catch(() => ({}));
   } catch (e) {
-    throw new Error(e.name === 'AbortError' ? 'AI took too long to respond. Please try again.' : 'Could not connect. Check your internet connection.');
-  } finally { clearTimeout(timer); }
+    if (e.name === 'AbortError' && V.cancelled) { const ce = new Error('CANCELLED'); ce.isCancel = true; throw ce; }
+    throw new Error(e.name === 'AbortError'
+      ? 'AI took too long (75s). Try again, or switch to a "flash-lite" model in Settings for faster replies.'
+      : 'Could not connect. Check your internet connection.');
+  } finally {
+    clearTimeout(timer);
+    if (V.ctl === ctl) V.ctl = null;
+  }
   if (!r.ok) { const er = new Error(friendlyError(r.status, d.error && d.error.message)); er.retry = r.status >= 500; throw er; }
   const c = d.candidates && d.candidates[0];
   const text = ((c && c.content && c.content.parts) || []).filter(p => !p.thought && p.text).map(p => p.text).join('');
@@ -322,8 +376,9 @@ function addToLog(fb) {
 async function aiItems(n, cats, opts = {}) {
   const topics = ['artificial intelligence', 'business development', 'sustainability', 'academic research', 'project management', 'technology and innovation', 'public policy', 'EdTech startups'];
   const pats = opts.patterns || [];
+  const excerpt = opts.text ? trimPassage(opts.text, 3800) : '';
   const prompt = `Create ${n} grammar error-identification sentences at B2-C1 level focusing on: ${cats.map(c => CATS[c] || c).join(', ')}.
-${opts.text ? `Base the sentences on this text: reuse its topic, vocabulary and some of its real sentences, modifying some so they contain one error.\nTEXT:\n${TQ}${opts.text.slice(0, 6000)}${TQ}` : `Topic: ${topics[Math.floor(Math.random() * topics.length)]} (vary the context between sentences).`}
+${excerpt ? `Base the sentences on this passage: reuse its topic, vocabulary and some of its real sentences, modifying some so they contain one error.\nTEXT:\n${TQ}${excerpt}${TQ}` : `Topic: ${topics[Math.floor(Math.random() * topics.length)]} (vary the context between sentences).`}
 ${pats.length ? 'Target these recurring mistakes of the learner: ' + pats.join('; ') : ''}
 About 40% of the sentences must be completely correct (use sophisticated but correct structures as distractors). The others contain exactly ONE error each. Errors must be plausible mistakes an Indonesian B2 learner makes, not obvious typos. Order from medium to hard.
 Return JSON: {"items":[{"sentence":"...","correct":true,"corrected":"full corrected sentence, or empty string if correct","cat":"one of: sva, aux, vf, prep, wf, art, ss, cx","why":"short explanation of the rule (for correct sentences, why it is correct)"}]}`;
@@ -370,12 +425,10 @@ async function finishQuiz(kind, autoSubmitted = false) {
   gradeLocal(q); save(); render();
   const p = pending(q);
   if (p.length && SET.key) {
-    V.busy = 'Checking your corrections...'; render();
-    try {
+    await run('Checking your corrections...', async () => {
       const res = await aiGrade(p.map(i => ({s: q.items[i].s, key: q.items[i].fix[0], ans: q.ans[i].t})));
       p.forEach((i, k) => { const r = res[k]; if (r) { q.graded[i].fix = !!r.ok; q.graded[i].ok = !!r.ok; q.graded[i].comment = r.comment; } });
-    } catch (e) { V.error = e.message + ' You can self-grade below.'; }
-    V.busy = null;
+    }, {softErrSuffix: ' You can self-grade below.'});
   }
   recordQuiz(q); save(); render();
 }
@@ -464,8 +517,28 @@ function hl(text, frags, tag) {
   return out;
 }
 const catName = c => CATS[c] || (c === 'read' ? 'Reading' : c === 'listen' ? 'Listening' : c === 'vocab' ? 'Vocabulary' : c === 'punct' ? 'Punctuation' : 'Other');
-const busyHtml = () => V.busy ? `<div class="busy">${esc(V.busy)}</div>` : '';
-const errHtml = () => V.error ? `<div class="err">${esc(V.error)}</div>` : '';
+
+function busyHtml() {
+  if (!V.busy) return '';
+  const sec = V.busyAt ? Math.max(0, Math.floor((Date.now() - V.busyAt) / 1000)) : 0;
+  return `<div class="busy">
+    <div class="busy-left"><span>${esc(V.busy)}</span><span class="busy-sec" id="busy-sec">${sec}s</span></div>
+    <button type="button" class="btn ghost sm" data-a="ai-cancel">Cancel</button>
+  </div>`;
+}
+
+function errHtml() {
+  if (!V.error) return '';
+  const showModelHint = /too long|quota|not found|busy/i.test(V.error) && V.tab !== 'set';
+  return `<div class="err">
+    <span>${esc(V.error)}</span>
+    <div class="err-acts">
+      ${V.lastRun ? '<button type="button" class="btn line sm" data-a="ai-retry">↻ Try again</button>' : ''}
+      ${showModelHint ? '<button type="button" class="btn ghost sm" data-a="go-set">Switch model</button>' : ''}
+    </div>
+  </div>`;
+}
+
 const needKey = msg => SET.key ? '' : `<div class="card warn"><b>AI features are turned off</b><p class="r">${esc(msg || 'Add a Gemini API key in Settings to unlock AI features.')}</p><div class="row" style="margin-top:10px"><button class="btn ghost sm" data-a="go-set" style="flex:0 0 auto">Open Settings →</button></div></div>`;
 
 const ICON = {
@@ -476,7 +549,7 @@ const ICON = {
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
 };
 const TABS = [['home', 'Home'], ['read', 'Reading'], ['write', 'Write'], ['log', 'Notes']];
-const header = (title, sub, brand) => `<div class="head"><div class="head-title">${brand ? '<img src="icon-180.png" alt="English Coach" class="brand-ico">' : ''}<div class="${brand ? 'head-text' : ''}"><h1>${esc(title)}</h1>${sub ? `<p class="sub" style="${brand ? '' : 'margin-bottom:0'}">${esc(sub)}</p>` : ''}</div></div><button class="icon" data-a="go-set" aria-label="Settings">${ICON.gear}</button></div>`;
+const header = (title, sub, brand, rightHtml = '') => `<div class="head"><div class="head-title">${brand ? '<img src="icon-180.png" alt="English Coach" class="brand-ico mob-only">' : ''}<div class="${brand ? 'head-text' : ''}"><h1>${esc(title)}</h1>${sub ? `<p class="sub" style="${brand ? '' : 'margin-bottom:0'}">${esc(sub)}</p>` : ''}</div></div><div class="head-actions">${rightHtml}<button class="icon mob-only" data-a="go-set" aria-label="Settings">${ICON.gear}</button></div></div>`;
 const backBtn = label => `<button class="back" data-a="back">‹ ${esc(label || 'Back')}</button>`;
 
 function isInErrorLog(it) {
@@ -541,7 +614,8 @@ function quizHtml(kind, opts = {}) {
     ? `<button class="btn" data-a="q-finish" data-k="${kind}">Submit Exam</button>`
     : `<button class="btn" data-a="q-finish" data-k="${kind}" ${answered < q.items.length ? 'disabled' : ''}>Finish & review</button>`;
 
-  return `${mockBar}${navStrip}
+  return `<div data-active-quiz="${kind}">
+  ${mockBar}${navStrip}
   ${body ? `<div class="card">${body}</div>` : `<div class="card">
     <div class="meta-row" style="margin-top:0;margin-bottom:6px"><span class="note">Spot & fix · Is this sentence correct?</span>${flagControl}</div>
     <p class="sent">${esc(it.s)}</p>
@@ -549,7 +623,7 @@ function quizHtml(kind, opts = {}) {
       <button class="y" aria-pressed="${a.j === 'ok'}" data-a="q-j" data-k="${kind}" data-v="ok">✓ Correct</button>
       <button class="n" aria-pressed="${a.j === 'bad'}" data-a="q-j" data-k="${kind}" data-v="bad">✗ Has an error</button>
     </div>
-    ${a.j === 'bad' ? `<label class="f">Fix the sentence (change only the incorrect part):</label><textarea data-in="q-t" data-k="${kind}" rows="3" autocapitalize="sentences" spellcheck="false" style="min-height:90px">${esc(a.t)}</textarea>` : ''}
+    ${a.j === 'bad' ? `<label class="f"><span>Fix the sentence (change only the incorrect part):</span><span class="kb-hint"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> next</span></label><textarea data-in="q-t" data-k="${kind}" rows="3" autocapitalize="sentences" spellcheck="false" style="min-height:90px">${esc(a.t)}</textarea>` : ''}
   </div>`}
   <div class="row">
     <button class="btn ghost" data-a="q-prev" data-k="${kind}" ${q.idx === 0 ? 'disabled' : ''}>‹ Previous</button>
@@ -557,7 +631,11 @@ function quizHtml(kind, opts = {}) {
   </div>
   ${q.isMock && !isLast ? `<div class="row"><button class="btn line sm" data-a="q-finish" data-k="${kind}">Submit Exam (${answered}/${q.items.length} answered)</button></div>` : ''}
   ${!q.isMock && isLast && answered < q.items.length ? `<p class="note" style="margin-top:8px">${q.items.length - answered} question(s) still unanswered.</p>` : ''}
-  <p class="note" style="margin-top:12px">Answers and word-level diffs are shown once you submit.</p>`;
+  <div class="meta-row" style="margin-top:12px">
+    <span class="note">Answers and word-level diffs are shown once you submit.</span>
+    <span class="note kb-hint">Shortcuts: ${it.t ? '<kbd>A</kbd>–<kbd>D</kbd> pick · ' : ''}<kbd>←</kbd> <kbd>→</kbd> navigate</span>
+  </div>
+  </div>`;
 }
 
 function resultsHtml(q, opts) {
@@ -591,8 +669,11 @@ function resultsHtml(q, opts) {
 
     if (it.t === 'mc') {
       const pass = (it.ps && (i === 0 || q.items[i - 1].ps !== it.ps) ? psgHtml(it.ps, it.pt, false) : '') + (it.tt && (i === 0 || q.items[i - 1].tt !== it.tt) ? trHtml(it.tt, 'Transcript: ' + (it.ttt || 'talk'), false) : '');
+      const promptHtml = it.q
+        ? esc(it.q).replace(/_{2,}/g, `<ins class="wd-ins">${esc(it.o[it.a])}</ins>`)
+        : `🎧 ${it.tk != null ? 'Question' : 'Conversation'} no. ${esc(it.n || i + 1)}`;
       return `${pass}<div class="res ${cls}" id="rev-q-${i}">${head}
-        <div class="diff-box">${esc(it.q).replace(/_{2,}/g, `<ins class="wd-ins">${esc(it.o[it.a])}</ins>`)}</div>
+        <div class="diff-box">${promptHtml}</div>
         <div class="cmp-grid ${g.ok ? '' : 'two'}">
           <div class="cmp ${g.ok ? 'you-ok' : 'you'}"><small>Your answer</small>${a.c == null ? 'Unanswered' : `<b>${L[a.c]}</b> · ${esc(it.o[a.c])}`}</div>
           ${g.ok ? '' : `<div class="cmp key"><small>Correct answer</small><b>${L[it.a]}</b> · ${esc(it.o[it.a])}</div>`}
@@ -684,7 +765,7 @@ function viewQuizPage() {
     mock: 'Mixed C1 exam format with live countdown timer.',
     redemption: 'Retrying only the questions you missed — lock in the fixes.'
   };
-  return `${backBtn('Home')}<h1 style="font-size:26px">${titles[V.view.k] || 'Practice'}</h1><p class="sub">${subs[V.view.k] || 'Decide if each sentence is correct; if not, fix the error.'}</p>${quizHtml(V.view.k, {after: V.view.k === 'diag' ? diagAfter() : ''})}`;
+  return `<div class="shell focus">${backBtn('Home')}<h1 style="font-size:26px">${titles[V.view.k] || 'Practice'}</h1><p class="sub">${subs[V.view.k] || 'Decide if each sentence is correct; if not, fix the error.'}</p>${quizHtml(V.view.k, {after: V.view.k === 'diag' ? diagAfter() : ''})}</div>`;
 }
 
 function viewMockSetup() {
@@ -694,7 +775,7 @@ function viewMockSetup() {
     [10, 12, 'Standard', '10 mixed Qs · 12 min'],
     [15, 18, 'Full Drill', '15 mixed Qs · 18 min']
   ];
-  return `${backBtn('Home')}<h1 style="font-size:26px">Timed Mock Test</h1>
+  return `<div class="shell focus">${backBtn('Home')}<h1 style="font-size:26px">Timed Mock Test</h1>
   <p class="sub">Simulate exam pressure with mixed C1 question formats, question flagging, and a live countdown timer.</p>
   <div class="card">
     <h3>Choose exam length</h3>
@@ -711,10 +792,17 @@ function viewMockSetup() {
       <li>Use <b>Flag for review</b> and the number bar to revisit tricky items.</li>
       <li>When time reaches 00:00, your exam auto-submits into the full Spot-the-Error Review.</li>
     </ul>
-  </div>`;
+  </div></div>`;
 }
 
-/* ---------- Screen: Home (Today + Progress merged) ---------- */
+/* ---------- Screen: Home (Option B — Decluttered 2-Column Dashboard) ---------- */
+function renderCatRow(c) {
+  const a = catAccuracy(c, 30);
+  const p = pct(a.ok, a.n);
+  const tone = !a.n ? '' : p === 0 ? 'zero' : p < 60 ? 'low' : p >= 80 ? 'good' : '';
+  return `<div class="bar"><div class="bar-top"><span class="bar-name">${esc(CATS[c])}</span><span class="bar-val ${tone === 'zero' ? 'zero' : tone === 'good' ? 'good' : ''}">${a.n ? `${p}% (${a.n} Qs)` : 'Not tried'}</span></div><span class="t"><i class="${tone}" style="width:${a.n ? p : 0}%"></i></span></div>`;
+}
+
 function viewHome() {
   if (V.view && V.view.t === 'check') return viewQuizPage();
   if (V.view && V.view.t === 'mock-setup') return viewMockSetup();
@@ -728,14 +816,14 @@ function viewHome() {
   const diagQ = S.quizzes.diag;
   const mockQ = S.quizzes.mock;
   const mockPaused = mockQ && mockQ.isMock && !mockQ.done;
-  const phaseLabel = pl.phase === 1 ? `Week ${pl.week} of 4 · Phase 1: Core accuracy` : `Phase 2: Advanced · Week ${pl.week}`;
-  const statusText = sesDone ? '✓ 15-min session completed' : activeToday ? '✓ Practised today' : 'Not practised yet today';
+  const phaseLabel = pl.phase === 1 ? `Week ${pl.week} of 4 · Core accuracy` : `Phase 2 · Week ${pl.week}`;
+  const statusText = sesDone ? '✓ 15-min session done' : activeToday ? '✓ Practised today' : 'Not practised yet today';
 
   const heroBlock = !S.diagResult ? `
     <div class="hero">
       <div class="hero-top"><small>First step · 20 B2–C1 sentences</small><span class="badge">🔥 ${streak()} day streak</span></div>
       <div class="big">Start with the diagnostic</div>
-      <p class="hd">Judge each sentence as correct or wrong and fix any errors. Your results automatically prioritise your 4-week study plan.</p>
+      <p class="hd">Judge each sentence and fix any errors. Your results automatically prioritise your 4-week study plan.</p>
       <button class="btn" data-a="diag-start">${diagQ && !diagQ.done ? 'Resume diagnostic' : 'Start diagnostic'}</button>
     </div>
     <div class="card">
@@ -745,7 +833,7 @@ function viewHome() {
       </div>
       <h3 style="margin-top:8px">Today's focus: ${esc(CATS[pl.cat])}</h3>
       <p class="r">4-step daily drill (15 min): grammar review, error spotting, sentence production, and self-correction.</p>
-      <div class="row"><button class="btn line" data-a="${paused ? 'ses-resume' : 'ses-start'}">${paused ? `Resume session (step ${ses.step + 1}/4)` : 'Start 15-min session'}</button></div>
+      <div class="row"><button class="btn line sm" data-a="${paused ? 'ses-resume' : 'ses-start'}" style="flex:0 0 auto">${paused ? `Resume session (step ${ses.step + 1}/4)` : 'Start 15-min session'}</button></div>
     </div>` : `
     <div class="hero">
       <div class="hero-top"><small>${phaseLabel}</small><span class="badge">🔥 ${streak()} day streak</span></div>
@@ -765,69 +853,108 @@ function viewHome() {
     const cls = [rec ? (rec.done ? 'd' : 'a') : '', k === todayStr ? 'now' : ''].filter(Boolean).join(' ');
     cal.push(`<i class="${cls}" title="${fmtDate(k)}" aria-label="${fmtDate(k)}">${d.getDate()}</i>`);
   }
+
   const dr = S.diagResult, order = S.weekOrder || WEEKS;
   const ranking = dr ? CAT_KEYS.filter(c => dr.by[c]).sort((a, b) => dr.by[a].ok / dr.by[a].n - dr.by[b].ok / dr.by[b].n) : [];
-  const topLog = S.log.slice().sort((a, b) => b.n - a.n).slice(0, 3);
+  const topLog = S.log.slice().sort((a, b) => b.n - a.n).slice(0, 2);
 
-  return `${header('Home', fmtTodayFull(), true)}
-  ${heroBlock}
+  const showAll = !!V.tmp.showAllCats;
+  const orderedCats = showAll ? CAT_KEYS : weakestCats().slice(0, 3);
 
-  <h2>Quick practice</h2>
-  <div class="card tap" role="button" tabindex="0" data-a="${mockPaused ? 'mock-resume' : 'mock-open'}">
-    <div class="tap-body"><h3>${mockPaused ? 'Resume Timed Mock Test' : 'Timed Mock Test'} <span class="chip">Exam sim</span></h3><p class="r">${mockPaused ? `${fmtClock(mockLeft(mockQ))} remaining · Q${mockQ.idx + 1}/${mockQ.items.length}` : 'Mixed formats, countdown timer, flagging, and instant word-diff review'}</p></div>
-    <span class="chev" aria-hidden="true">›</span>
-  </div>
-  <div class="card tap" role="button" tabindex="0" data-a="extra-bank">
-    <div class="tap-body"><h3>5 questions from your weakest areas</h3><p class="r">${esc(weakestCats().slice(0, 2).map(c => CATS[c]).join(' & '))} · offline</p></div>
-    <span class="chev" aria-hidden="true">›</span>
-  </div>
-  <div class="card tap ${SET.key ? '' : 'locked'}" role="button" tabindex="0" data-a="extra-ai">
-    <div class="tap-body">
-      <h3>5 new AI questions ${SET.key ? '' : '<span class="chip warn" style="margin-left:4px">API key needed</span>'}</h3>
-      <p class="r">Generated from recurring mistakes in your error log</p>
+  return `<div class="shell">${header('Home', fmtTodayFull(), true)}
+  <div class="home-grid">
+    <div class="home-col-main">
+      ${heroBlock}
+      ${busyHtml()}${errHtml()}
+
+      <h2>Quick practice</h2>
+      <div class="quick-grid">
+        <div class="card tap" role="button" tabindex="0" data-a="${mockPaused ? 'mock-resume' : 'mock-open'}">
+          <div class="tap-body" style="width:100%">
+            <div class="q-top"><span class="chip" style="margin:0">Exam sim</span><span class="chev" aria-hidden="true">›</span></div>
+            <h3 style="margin-top:8px">${mockPaused ? 'Resume Mock Test' : 'Timed Mock Test'}</h3>
+            <p class="r">${mockPaused ? `${fmtClock(mockLeft(mockQ))} left · Q${mockQ.idx + 1}/${mockQ.items.length}` : 'Mixed C1 formats & countdown timer'}</p>
+          </div>
+        </div>
+        <div class="card tap" role="button" tabindex="0" data-a="extra-bank">
+          <div class="tap-body" style="width:100%">
+            <div class="q-top"><span class="chip" style="margin:0">Offline · 5 Qs</span><span class="chev" aria-hidden="true">›</span></div>
+            <h3 style="margin-top:8px">Weakest areas</h3>
+            <p class="r">${esc(weakestCats().slice(0, 2).map(c => CATS[c]).join(' & '))}</p>
+          </div>
+        </div>
+        <div class="card tap ${SET.key ? '' : 'locked'}" role="button" tabindex="0" data-a="extra-ai">
+          <div class="tap-body" style="width:100%">
+            <div class="q-top"><span class="chip ${SET.key ? '' : 'warn'}" style="margin:0">${SET.key ? 'AI · 5 Qs' : 'API key needed'}</span><span class="chev" aria-hidden="true">›</span></div>
+            <h3 style="margin-top:8px">AI error drill</h3>
+            <p class="r">Generated from your error log patterns</p>
+          </div>
+        </div>
+      </div>
+
+      <h2>Roadmap & checks</h2>
+      <details class="card fold" data-plan-fold="1" ${V.tmp.planOpen ? 'open' : ''}>
+        <summary>
+          <div class="fold-sum-l">
+            <span>4-week study plan & diagnostic</span>
+            <span class="chip" style="margin:0">${pl.phase === 1 ? `Week ${pl.week}/4` : 'Phase 2'}</span>
+            ${dr ? `<span class="chip ok" style="margin:0">Diag ${dr.total}/${dr.n}</span>` : ''}
+          </div>
+          <span class="fold-caret" aria-hidden="true">▾</span>
+        </summary>
+        <div class="fold-body">
+          <div style="margin-top:12px">
+            ${order.map((p, i) => `<div style="padding:5px 0;font-size:14.5px;${pl.phase === 1 && pl.week === i + 1 ? 'font-weight:700;color:var(--acc)' : ''}">Week ${i + 1}: ${p.map(c => esc(CATS[c])).join(' + ')}${pl.phase === 1 && pl.week === i + 1 ? ' ← current' : ''}</div>`).join('')}
+            <div style="padding:5px 0;font-size:14.5px;${pl.phase === 2 ? 'font-weight:700;color:var(--acc)' : ''}">Next: Phase 2 Advanced (complex constructions + weakest areas, reading, IELTS)</div>
+            <p class="note" style="margin:6px 0 0">Started ${esc(fmtDate(S.start))}. ${S.weekOrder ? 'Ordered by your diagnostic.' : 'Updates automatically once diagnostic is completed.'}</p>
+          </div>
+          ${dr ? `<hr class="sep">
+            <div>
+              <b>Last diagnostic: ${dr.total}/${dr.n} correct</b> <span class="note">· ${esc(fmtDate(dr.date))} · error spotting ${dr.spot}/${dr.n}</span>
+              <p class="r" style="margin:6px 0 4px">Priority order (weakest first):</p>
+              <ol style="margin:0;padding-left:20px;font-size:14px">${ranking.map(c => `<li>${esc(CATS[c])} (${dr.by[c].ok}/${dr.by[c].n})</li>`).join('')}</ol>
+              ${dr.ai ? `<div class="lesson" style="margin-top:10px">${md(dr.ai)}</div>` : SET.key ? `<div class="row"><button class="btn line sm" data-a="diag-ai" ${V.busy ? 'disabled' : ''} style="flex:0 0 auto">Run AI analysis</button></div>` : ''}
+            </div>` : ''}
+          <hr class="sep">
+          <div class="row" style="margin-top:0">
+            <button class="btn ghost sm" data-a="check-start">Progress check (20 random Qs)</button>
+            ${dr ? '<button class="btn ghost sm" data-a="diag-start">Retake diagnostic</button>' : ''}
+            <button class="btn line sm" data-a="plan-reset" style="flex:0 0 auto">Restart plan</button>
+          </div>
+        </div>
+      </details>
     </div>
-    <span class="chev" aria-hidden="true">›</span>
-  </div>
-  <div class="card tap" role="button" tabindex="0" data-a="tab" data-v="read">
-    <div class="tap-body"><h3>Practice from readings</h3><p class="r">${S.mats.length ? `${S.mats.length} saved article(s) · quiz, vocab, paraphrase, or opinion` : 'Paste a news article or snap a book page'}</p></div>
-    <span class="chev" aria-hidden="true">›</span>
-  </div>
-  ${busyHtml()}${errHtml()}
 
-  <h2>Your progress</h2>
-  <div class="stat">
-    <div><b>${streak()}</b><span>day streak</span></div>
-    <div><b>${days}</b><span>active days</span></div>
-    <div><b>${total ? pct(ok, total) + '%' : '–'}</b><span>accuracy (${total} Qs)</span></div>
-  </div>
-  <div class="card">
-    <b>Last 14 days</b>
-    <div class="cal">${cal.join('')}</div>
-    <div class="cal-leg"><span><em class="d"></em> 15-min session</span><span><em class="a"></em> Quiz / writing</span><span><em></em> No practice</span></div>
-  </div>
+    <aside class="home-col-side">
+      <div class="sec-head"><h2>Your progress</h2></div>
+      <div class="stat">
+        <div><b>${streak()}</b><span>day streak</span></div>
+        <div><b>${days}</b><span>active days</span></div>
+        <div><b>${total ? pct(ok, total) + '%' : '–'}</b><span>accuracy (${total} Qs)</span></div>
+      </div>
 
-  <h2>Accuracy by category</h2>
-  <div class="card">${CAT_KEYS.map(c => {
-    const a = catAccuracy(c, 30);
-    const p = pct(a.ok, a.n);
-    const tone = !a.n ? '' : p === 0 ? 'zero' : p < 60 ? 'low' : p >= 80 ? 'good' : '';
-    return `<div class="bar"><div class="bar-top"><span class="bar-name">${esc(CATS[c])}</span><span class="bar-val ${tone === 'zero' ? 'zero' : tone === 'good' ? 'good' : ''}">${a.n ? `${p}% (${a.n} Qs)` : 'Not tried yet'}</span></div><span class="t"><i class="${tone}" style="width:${a.n ? p : 0}%"></i></span></div>`;
-  }).join('')}
-  <p class="note" style="margin:10px 0 0">Rolling last 30 questions per category. Informal practice metric, not an official CEFR score.</p></div>
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
+          <b>Last 14 days</b>
+          <span class="note" style="font-size:12px">${activeToday ? 'Active today' : 'No activity yet'}</span>
+        </div>
+        <div class="cal">${cal.join('')}</div>
+        <div class="cal-leg"><span><em class="d"></em> 15-min session</span><span><em class="a"></em> Quiz / writing</span><span><em></em> None</span></div>
+      </div>
 
-  <h2>Diagnostic & checks</h2>
-  ${dr ? `<div class="card"><b>${dr.total}/${dr.n} correct</b> <span class="r">· ${esc(fmtDate(dr.date))} · error spotting ${dr.spot}/${dr.n}</span>
-    <p class="r" style="margin:8px 0 4px">Priority order (weakest first):</p><ol style="margin:0;padding-left:22px">${ranking.map(c => `<li>${esc(CATS[c])} (${dr.by[c].ok}/${dr.by[c].n})</li>`).join('')}</ol>
-    ${dr.ai ? `<div class="lesson" style="margin-top:12px">${md(dr.ai)}</div>` : SET.key ? `<div class="row"><button class="btn line sm" data-a="diag-ai" ${V.busy ? 'disabled' : ''}>Run AI analysis</button></div>` : ''}
-    ${busyHtml()}${errHtml()}</div>` : '<div class="card"><p class="r" style="margin:0">Not taken yet. Complete the diagnostic above to tailor your 4-week plan.</p></div>'}
-  <div class="row"><button class="btn ghost" data-a="diag-start">${dr ? 'Retake diagnostic' : 'Start diagnostic'}</button><button class="btn ghost" data-a="check-start">Progress check (20 random Qs)</button></div>
+      <div class="sec-head">
+        <h2>${showAll ? 'All 8 categories' : 'Top 3 focus areas'}</h2>
+        <span class="note" style="font-size:12px">Last 30 Qs</span>
+      </div>
+      <div class="card">
+        ${orderedCats.map(renderCatRow).join('')}
+        <button type="button" class="cat-toggle" data-a="toggle-cats">${showAll ? 'Show top 3 focus areas ▴' : 'Show all 8 categories ▾'}</button>
+      </div>
 
-  <h2>4-week study plan</h2>
-  <div class="card">${order.map((p, i) => `<div style="padding:6px 0;${pl.phase === 1 && pl.week === i + 1 ? 'font-weight:700;color:var(--acc)' : ''}">Week ${i + 1}: ${p.map(c => esc(CATS[c])).join(' + ')}${pl.phase === 1 && pl.week === i + 1 ? ' ← current' : ''}</div>`).join('')}
-    <div style="padding:6px 0;${pl.phase === 2 ? 'font-weight:700;color:var(--acc)' : ''}">Next: Phase 2 Advanced (complex constructions + weakest categories, reading, paraphrasing, IELTS)</div>
-    <p class="note" style="margin:8px 0 0">Started ${esc(fmtDate(S.start))}. ${S.weekOrder ? 'Ordered using your diagnostic results.' : 'Default order — updates automatically after the diagnostic.'}</p>
-    <div class="row"><button class="btn line sm" data-a="plan-reset">Restart plan from today</button></div></div>
-  ${topLog.length ? `<h2>Most frequent mistakes</h2>${topLog.map(l => `<div class="card"><span class="chip bad">×${l.n}</span> <b>${esc(l.pattern)}</b><p class="r" style="margin:4px 0 0"><span style="color:var(--bad)">✗ ${esc(l.wrong)}</span> → <b class="fx">✓ ${esc(l.right)}</b></p></div>`).join('')}` : ''}`;
+      ${topLog.length ? `<div class="sec-head"><h2>Recurring mistakes</h2><button type="button" class="link-btn" data-a="tab" data-v="log">View all (${S.log.length}) →</button></div>
+      <div class="card">${topLog.map(l => `<div class="mini-err"><div><span class="chip bad">×${l.n}</span> <b style="font-size:14.5px">${esc(l.pattern)}</b></div><p class="r" style="margin:3px 0 0"><span style="color:var(--bad)">✗ ${esc(l.wrong)}</span> → <b class="fx">✓ ${esc(l.right)}</b></p></div>`).join('')}</div>` : ''}
+    </aside>
+  </div></div>`;
 }
 
 /* ---------- Daily 15-min Session ---------- */
@@ -874,10 +1001,10 @@ function viewSession(s) {
       ${SET.key ? `<div class="row"><button class="btn" data-a="ses-fb" ${V.busy ? 'disabled' : ''}>Get AI feedback</button></div>` : `<p class="note" style="margin-top:10px">Without an API key, automatic feedback is off. Use the checklist above to self-check.</p><div class="row"><button class="btn" data-a="ses-end">Complete session</button></div>`}`
       : `${fbHtml(s.fb)}<div class="row"><button class="btn" data-a="ses-end">Finish for today</button></div>`}`;
   }
-  return `${backBtn('Save & exit')}
+  return `<div class="shell focus">${backBtn('Save & exit')}
   <div class="head"><div><div class="note">Step ${step + 1} of 4 · ${esc(CATS[s.cat])}</div><h1 style="font-size:25px">${STEP_NAME[step]}</h1></div>${timer}</div>
   <div class="steps">${[0, 1, 2, 3].map(i => `<i class="${i <= step ? 'on' : ''}"></i>`).join('')}</div>
-  ${body}`;
+  ${body}</div>`;
 }
 
 function fbHtml(fb) {
@@ -896,21 +1023,21 @@ function fbHtml(fb) {
   ${fb.logged ? `<p class="note">${fb.logged} grammar mistake(s) added to your Error Log.</p>` : ''}`;
 }
 
-/* ---------- Screen: Reading ---------- */
+/* ---------- Screen: Reading (Practice Books + Saved Articles 2-Col Grid) ---------- */
 function viewRead() {
   if (V.view && V.view.t === 'mat') return viewMat();
   if (V.view && V.view.t === 'add') return viewAdd();
   if (V.view && V.view.t === 'book') return viewBook();
-  if (V.view && V.view.t === 'bookq') return `<button class="back" data-a="book-back">‹ ${esc((BOOKS.find(b => b.id === V.view.book) || {}).short || 'Book')}</button><h1 style="font-size:24px">${esc(V.view.title)}</h1><p class="sub">${esc(V.view.note || '')}</p>${quizHtml('book', {after: '<button class="btn line wide" data-a="book-back" style="margin-top:10px">Back to practice sets</button>'})}`;
-  return `${header('Reading', 'News articles and book pages for active C1 practice')}
-  ${BOOKS.map(b => `<div class="card tap" role="button" tabindex="0" data-a="book-open" data-id="${esc(b.id)}"><div class="tap-body"><span class="chip">Practice book</span><h3 style="margin-top:8px">${esc(b.title)}</h3><p class="r">${b.sets.length} sets · ${b.sets.reduce((n, x) => n + x.items.length, 0)} Qs · ${b.sets.filter(x => S.bookScores && S.bookScores[x.id]).length} completed</p></div><span class="chev" aria-hidden="true">›</span></div>`).join('')}
-  <button class="btn wide" data-a="mat-add">+ Add reading</button>
-  <div style="margin-top:16px">${S.mats.length ? S.mats.slice().reverse().map(m => {
+  if (V.view && V.view.t === 'bookq') return `<div class="shell focus"><button class="back" data-a="book-back">‹ ${esc((BOOKS.find(b => b.id === V.view.book) || {}).short || 'Book')}</button><h1 style="font-size:24px">${esc(V.view.title)}</h1><p class="sub">${esc(V.view.note || '')}</p>${quizHtml('book', {after: '<button class="btn line wide" data-a="book-back" style="margin-top:10px">Back to practice sets</button>'})}</div>`;
+  return `<div class="shell">${header('Reading', 'News articles and book pages for active C1 practice', false, '<button class="btn sm" data-a="mat-add">+ Add reading</button>')}
+  ${BOOKS.length ? `<h2 style="margin-top:0">Practice books</h2><div class="cards-grid">${BOOKS.map(b => `<div class="card tap" role="button" tabindex="0" data-a="book-open" data-id="${esc(b.id)}"><div class="tap-body"><span class="chip">Practice book</span><h3 style="margin-top:8px">${esc(b.title)}</h3><p class="r">${b.sets.length} sets · ${b.sets.reduce((n, x) => n + x.items.length, 0)} Qs · ${b.sets.filter(x => S.bookScores && S.bookScores[x.id]).length} completed</p></div><span class="chev" aria-hidden="true">›</span></div>`).join('')}</div>` : ''}
+  ${BOOKS.length ? '<h2>Saved articles</h2>' : ''}
+  <div>${S.mats.length ? `<div class="cards-grid">${S.mats.slice().reverse().map(m => {
     const words = countWords(m.text);
     const mins = Math.max(1, Math.round(words / 220));
     const srcLabel = m.src === 'link' ? (m.url || '').replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : m.src === 'file' ? 'Book / document' : 'Pasted text';
     return `<div class="card tap" role="button" tabindex="0" data-a="mat-open" data-id="${m.id}"><div class="tap-body"><h3>${esc(m.title)}</h3><p class="r">${esc(srcLabel)} · ${words.toLocaleString('en-US')} words (~${mins} min) · ${esc(fmtDate(m.date))}</p></div><span class="chev" aria-hidden="true">›</span></div>`;
-  }).join('') : '<div class="empty">No readings saved yet. Add a news article or photo of a book page to start practising.</div>'}</div>`;
+  }).join('')}</div>` : '<div class="empty">No readings saved yet. Click <b>+ Add reading</b> to paste a news article or upload a book page.</div>'}</div></div>`;
 }
 
 function cdCard(b) {
@@ -928,23 +1055,35 @@ function viewBook() {
   if (!b) { V.view = null; return viewRead(); }
   const sc = S.bookScores || {};
   let lastSec = null;
-  return `${backBtn('Reading')}<h1 style="font-size:26px">${esc(b.title)}</h1><p class="sub">Questions from your imported book. Listening uses the book's official answer key; Structure and Reading keys are custom-made, so double-check if anything looks unusual.</p>
+  let sectionsHtml = '';
+  let inGrid = false;
+  b.sets.forEach(x => {
+    if (x.sec !== lastSec) {
+      if (inGrid) sectionsHtml += '</div>';
+      sectionsHtml += `<h2>${esc(x.sec || '')}</h2><div class="cards-grid">`;
+      inGrid = true;
+      lastSec = x.sec;
+    }
+    const r = sc[x.id];
+    sectionsHtml += `<div class="card tap" role="button" tabindex="0" data-a="book-set" data-id="${esc(x.id)}"><div class="tap-body"><h3>${esc(x.title)}</h3><p class="r">${x.items.length} Qs${x.page ? ' · p. ' + esc(x.page) : ''}${r ? ` · last ${r.ok}/${r.n} (${esc(fmtDate(r.d))})` : ''}</p></div><span class="chev" aria-hidden="true">›</span></div>`;
+  });
+  if (inGrid) sectionsHtml += '</div>';
+  return `<div class="shell wide-sub">${backBtn('Reading')}<h1 style="font-size:26px">${esc(b.title)}</h1><p class="sub">Questions from your imported book. Listening uses the book's official answer key; Structure and Reading keys are custom-made, so double-check if anything looks unusual.</p>
   ${cdCard(b)}
-  ${b.sets.map(x => { const h = x.sec !== lastSec ? `<h2>${esc(x.sec || '')}</h2>` : ''; lastSec = x.sec; const r = sc[x.id];
-    return h + `<div class="card tap" role="button" tabindex="0" data-a="book-set" data-id="${esc(x.id)}"><div class="tap-body"><h3>${esc(x.title)}</h3><p class="r">${x.items.length} Qs${x.page ? ' · p. ' + esc(x.page) : ''}${r ? ` · last ${r.ok}/${r.n} (${esc(fmtDate(r.d))})` : ''}</p></div><span class="chev" aria-hidden="true">›</span></div>`; }).join('')}
-  <div class="row" style="margin-top:20px"><button class="btn danger" data-a="book-del" data-id="${esc(b.id)}">Remove book from device</button></div>`;
+  ${sectionsHtml}
+  <div class="row" style="margin-top:20px"><button class="btn danger" data-a="book-del" data-id="${esc(b.id)}" style="flex:0 0 auto">Remove book from device</button></div></div>`;
 }
 
 function viewAdd() {
   const m = V.tmp.addMode || 'text';
   const prev = V.tmp.extract;
   const wc = countWords(DRF.addText);
-  return `${backBtn('Reading')}<h1>Add reading</h1><p class="sub">Choose your source text</p>
+  return `<div class="shell focus">${backBtn('Reading')}<h1>Add reading</h1><p class="sub">Choose your source text</p>
   <div class="seg"><button aria-pressed="${m === 'text'}" data-a="add-mode" data-v="text">Text</button><button aria-pressed="${m === 'link'}" data-a="add-mode" data-v="link">Link</button><button aria-pressed="${m === 'file'}" data-a="add-mode" data-v="file">Photo / PDF</button></div>
   ${m === 'text' ? `<p class="note">Copy an article from your browser and paste it below. Drafts autosave if you switch pages.</p>
     <label class="f">Title</label><input id="add-title" data-in="add-title" placeholder="e.g. The AI paradox (WEF)" value="${esc(DRF.addTitle)}">
     <label class="f"><span>Article text</span><button type="button" class="btn ghost sm" data-a="add-paste">Paste clipboard</button></label>
-    <textarea id="add-text" data-in="add-text" style="min-height:220px" placeholder="Paste the article text here">${esc(DRF.addText)}</textarea>
+    <textarea id="add-text" data-in="add-text" style="min-height:240px" placeholder="Paste the article text here">${esc(DRF.addText)}</textarea>
     <div class="meta-row"><span class="note" id="add-wc">${wc ? wc.toLocaleString('en-US') + ' words' : 'No text yet'}</span></div>
     <div class="row"><button class="btn" data-a="add-save-text">Save reading</button></div>` : ''}
   ${m === 'link' ? `${needKey('Add a Gemini API key in Settings so AI can extract text directly from public links.')}<p class="note">Paste a public article link. Paywalled or login-protected pages cannot be fetched automatically — use the Text tab for those.</p>
@@ -952,13 +1091,13 @@ function viewAdd() {
     <div class="row"><button class="btn" data-a="add-fetch" ${!SET.key || V.busy ? 'disabled' : ''}>Fetch article</button></div>` : ''}
   ${m === 'file' ? `${needKey('Add a Gemini API key in Settings so AI can transcribe photos of book pages or PDFs.')}<p class="note">Upload photos of book pages (multiple allowed) or a PDF. Only the extracted text is stored to keep storage light.</p>
     <label class="f">Select photo or PDF</label>
-    <label class="filebox"><b>Tap to choose photo / PDF</b><small id="add-file-info">Supports JPG, PNG, and PDF (max 15 MB)</small><input id="add-file" type="file" accept="image/*,application/pdf" multiple ${!SET.key ? 'disabled' : ''}></label>
+    <label class="filebox"><b>Click to choose photo / PDF</b><small id="add-file-info">Supports JPG, PNG, and PDF (max 15 MB)</small><input id="add-file" type="file" accept="image/*,application/pdf" multiple ${!SET.key ? 'disabled' : ''}></label>
     <div class="row"><button class="btn" data-a="add-ocr" ${!SET.key || V.busy ? 'disabled' : ''}>Extract text</button></div>` : ''}
   ${busyHtml()}${errHtml()}
   ${prev ? `<div class="card" style="margin-top:14px"><b>Review extracted text before saving</b>
     <label class="f">Title</label><input id="ex-title" value="${esc(prev.title)}">
     <label class="f">Text</label><textarea id="ex-text" style="min-height:260px">${esc(prev.text)}</textarea>
-    <div class="row"><button class="btn" data-a="add-save-ex">Save reading</button></div></div>` : ''}`;
+    <div class="row"><button class="btn" data-a="add-save-ex">Save reading</button></div></div>` : ''}</div>`;
 }
 
 function viewMat() {
@@ -968,6 +1107,7 @@ function viewMat() {
   const qk = 'mat_' + m.id;
   const words = countWords(m.text);
   const mins = Math.max(1, Math.round(words / 220));
+  const wideCls = (mode === 'vocab' || mode === 'para' || mode === 'resp') ? 'wide-sub' : '';
   let body = '';
   if (mode === 'read') {
     const sel = (V.tmp.sel || '').trim();
@@ -976,32 +1116,44 @@ function viewMat() {
       <div class="reading" id="reading">${esc(m.text)}</div>
       <button id="float-vocab" class="btn float ${sel ? '' : 'idle'}" data-a="vocab-sel">${sel ? '+ Save "' + esc(selShort) + '"' : '+ Save word'}</button>`;
   } else if (mode === 'quiz') {
-    body = S.quizzes[qk] && !V.busy ? quizHtml(qk, {after: '<button class="btn line wide" data-a="mat-mode" data-v="quiz" style="margin-top:10px">Generate new questions from this text</button>'}) : busyHtml() + errHtml();
+    body = S.quizzes[qk] && !V.busy ? quizHtml(qk, {after: '<button class="btn line wide" data-a="mat-mode" data-v="quiz" data-force="1" style="margin-top:10px">Generate new questions from this text</button>'}) : busyHtml() + errHtml();
   } else if (mode === 'vocab') {
     const list = V.tmp.vlist;
-    body = `${busyHtml()}${errHtml()}${list ? list.map((v, i) => `<div class="card"><h3>${esc(v.term)}</h3><p class="r" style="margin:4px 0">${esc(v.meaning)}${v.id ? ' · <i>' + esc(v.id) + '</i>' : ''}</p><p style="font-size:15px;margin:0">“${esc(v.example)}”</p>${v.note ? `<p class="note" style="margin:6px 0 0">${esc(v.note)}</p>` : ''}<div class="row"><button class="btn line sm" data-a="vlist-save" data-i="${i}" ${v.saved ? 'disabled' : ''}>${v.saved ? '✓ Saved' : 'Save to vocabulary'}</button></div></div>`).join('') : ''}`;
+    body = `${busyHtml()}${errHtml()}${list ? `<div class="cards-grid">${list.map((v, i) => `<div class="card"><h3>${esc(v.term)}</h3><p class="r" style="margin:4px 0">${esc(v.meaning)}${v.id ? ' · <i>' + esc(v.id) + '</i>' : ''}</p><p style="font-size:14.5px;margin:4px 0">“${esc(v.example)}”</p>${v.note ? `<p class="note" style="margin:6px 0 0">${esc(v.note)}</p>` : ''}<div class="row" style="margin-top:auto;padding-top:10px"><button class="btn ${v.saved ? 'saved' : 'line'} sm" data-a="vlist-save" data-i="${i}" ${v.saved ? 'disabled' : ''}>${v.saved ? '✓ Saved' : 'Save to vocabulary'}</button></div></div>`).join('')}</div>` : ''}`;
   } else if (mode === 'para') {
     const P = V.tmp.para;
-    body = `${busyHtml()}${errHtml()}${P ? P.sents.map((s, i) => `<div class="card"><span class="note">Original sentence</span><p style="margin:4px 0 8px">${esc(s)}</p>
-      <textarea data-in="para" data-i="${i}" rows="3" style="min-height:90px" placeholder="Rewrite in your own words while preserving the meaning">${esc(P.ans[i] || '')}</textarea>
-      ${P.fb[i] ? fbHtml(P.fb[i]) : `<div class="row"><button class="btn line" data-a="para-check" data-i="${i}" ${V.busy ? 'disabled' : ''}>Check paraphrase</button></div>`}</div>`).join('') : ''}`;
+    body = `${busyHtml()}${errHtml()}${P ? P.sents.map((s, i) => `<div class="card"><div class="para-grid">
+      <div><span class="note">Original sentence #${i + 1}</span><p style="margin:6px 0 0;font-size:16px;line-height:1.55">${esc(s)}</p></div>
+      <div>
+        <textarea data-in="para" data-i="${i}" rows="3" style="min-height:96px" placeholder="Rewrite in your own words while preserving the meaning">${esc(P.ans[i] || '')}</textarea>
+        ${P.fb[i] ? '' : `<div class="row"><button class="btn line sm" data-a="para-check" data-i="${i}" ${V.busy ? 'disabled' : ''} style="flex:0 0 auto">Check paraphrase</button></div>`}
+      </div>
+    </div>${P.fb[i] ? `<div style="margin-top:12px">${fbHtml(P.fb[i])}</div>` : ''}</div>`).join('') : ''}`;
   } else if (mode === 'resp') {
     const R = V.tmp.resp || {};
     const rw = countWords(R.text);
-    body = `<div class="card"><p style="margin:0"><b>Write 80–150 words:</b> summarise the main argument and share your own opinion (agree/disagree and why).</p></div>
-      <textarea data-in="resp" style="min-height:200px" spellcheck="false" placeholder="Write your summary and opinion in English...">${esc(R.text || '')}</textarea>
-      <div class="meta-row"><span class="note ${rw >= 80 ? 'wc-ok' : ''}" id="resp-wc">${rw} / 80–150 words</span></div>
-      ${busyHtml()}${errHtml()}${R.fb ? fbHtml(R.fb) : `<div class="row"><button class="btn" data-a="resp-check" ${V.busy || !SET.key ? 'disabled' : ''}>Get AI feedback</button></div>`}`;
+    body = `<div class="split-pane">
+      <div class="split-left">
+        <div class="card"><p style="margin:0"><b>Write 80–150 words:</b> summarise the main argument and share your own opinion (agree/disagree and why).</p></div>
+        <textarea class="write-area" data-in="resp" style="min-height:220px" spellcheck="false" placeholder="Write your summary and opinion in English...">${esc(R.text || '')}</textarea>
+        <div class="meta-row"><span class="note ${rw >= 80 ? 'wc-ok' : ''}" id="resp-wc">${rw} / 80–150 words</span><span class="note kb-hint"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> to submit</span></div>
+        <div class="row"><button class="btn" data-a="resp-check" ${V.busy || !SET.key ? 'disabled' : ''}>Get AI feedback</button></div>
+      </div>
+      <div class="split-right">
+        ${busyHtml()}${errHtml()}
+        ${R.fb ? `<h2>Feedback</h2>${fbHtml(R.fb)}` : (!V.busy && !V.error ? '<div class="empty-guide"><b>AI feedback appears here</b>Write your summary and opinion on the left. AI will check grammar accuracy, argument coverage, and coherence without changing your intent.</div>' : '')}
+      </div>
+    </div>`;
   }
-  return `${backBtn('Reading')}<h1 style="font-size:25px">${esc(m.title)}</h1>
+  return `<div class="shell ${wideCls}">${backBtn('Reading')}<h1 style="font-size:25px">${esc(m.title)}</h1>
   <p class="sub">${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">Open source</a> · ` : ''}${words.toLocaleString('en-US')} words · ~${mins} min read</p>
   <div class="seg"><button aria-pressed="${mode === 'read'}" data-a="mat-mode" data-v="read">Read</button><button aria-pressed="${mode === 'quiz'}" data-a="mat-mode" data-v="quiz">Quiz</button><button aria-pressed="${mode === 'vocab'}" data-a="mat-mode" data-v="vocab">Vocab</button><button aria-pressed="${mode === 'para'}" data-a="mat-mode" data-v="para">Paraphrase</button><button aria-pressed="${mode === 'resp'}" data-a="mat-mode" data-v="resp">Opinion</button></div>
   ${mode !== 'read' ? needKey('Add a Gemini API key in Settings to use Quiz, Vocab, Paraphrase, and Opinion.') : ''}
   ${body}
-  ${mode === 'read' ? `<div class="row" style="margin-top:24px"><button class="btn danger" data-a="mat-del">Delete reading</button></div>` : ''}`;
+  ${mode === 'read' ? `<div class="row" style="margin-top:24px"><button class="btn danger" data-a="mat-del" style="flex:0 0 auto">Delete reading</button></div>` : ''}</div>`;
 }
 
-/* ---------- Screen: Write ---------- */
+/* ---------- Screen: Write (Desktop Side-by-Side Split Pane) ---------- */
 function writeWcText(text, kind) {
   const n = countWords(text);
   return kind === 'ielts' ? `${n} / 250 words` : `${n} words`;
@@ -1020,62 +1172,80 @@ function viewWrite() {
     ielts: 'Write your IELTS Task 2 essay (aim for 250+ words)...'
   };
 
-  return `${header('Write', 'Write freely — AI corrects grammar without altering your meaning')}
+  return `<div class="shell">${header('Write', 'Write freely — AI corrects grammar without altering your meaning')}
   ${needKey('Add a Gemini API key in Settings so AI can review and correct your writing.')}
-  <div class="seg">${WRITE_MODES.map(k => `<button aria-pressed="${W.kind === k[0]}" data-a="w-kind" data-v="${k[0]}">${k[1]}</button>`).join('')}</div>
-  <div class="mode-info"><b>${activeMode[1]} mode:</b> ${esc(activeMode[2])}</div>
-  ${W.kind === 'ielts' ? `
-    <div class="ielts-bar">
-      <div><div class="note" style="font-size:12px">Exam Timer</div><div class="ielts-time ${tCls}" id="ielts-clock">${fmtClock(tSec)}</div></div>
-      <div class="ielts-acts">
-        <button type="button" class="btn line sm" id="ielts-toggle" data-a="ielts-toggle">${V.tmp.ieltsRun ? 'Pause' : 'Start'}</button>
-        <button type="button" class="btn ghost sm" data-a="ielts-reset">Reset</button>
+  <div class="split-pane">
+    <div class="split-left">
+      <div class="seg">${WRITE_MODES.map(k => `<button aria-pressed="${W.kind === k[0]}" data-a="w-kind" data-v="${k[0]}">${k[1]}</button>`).join('')}</div>
+      <div class="mode-info"><b>${activeMode[1]} mode:</b> ${esc(activeMode[2])}</div>
+      ${W.kind === 'ielts' ? `
+        <div class="ielts-bar">
+          <div><div class="note" style="font-size:12px">Exam Timer</div><div class="ielts-time ${tCls}" id="ielts-clock">${fmtClock(tSec)}</div></div>
+          <div class="ielts-acts">
+            <button type="button" class="btn line sm" id="ielts-toggle" data-a="ielts-toggle">${V.tmp.ieltsRun ? 'Pause' : 'Start'}</button>
+            <button type="button" class="btn ghost sm" data-a="ielts-reset">Reset</button>
+          </div>
+        </div>
+        <div class="card">${W.topic ? `<b>IELTS Task 2 Prompt</b><p style="margin:6px 0 0">${md(W.topic)}</p>` : '<p class="r" style="margin:0">Generate a realistic IELTS Writing Task 2 prompt, or paste your own.</p>'}<div class="row"><button class="btn line sm" data-a="w-topic" ${!SET.key || V.busy ? 'disabled' : ''} style="flex:0 0 auto">${W.topic ? 'New prompt' : 'Generate prompt'}</button></div></div>` : ''}
+      <textarea class="write-area" data-in="w-text" spellcheck="false" autocapitalize="sentences" placeholder="${placeholders[W.kind]}">${esc(W.text)}</textarea>
+      <div class="meta-row">
+        <span class="note ${W.kind === 'ielts' && wc >= 250 ? 'wc-ok' : ''}" id="w-wc">${writeWcText(W.text, W.kind)} · Draft autosaved</span>
+        <span class="note kb-hint"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> to check</span>
       </div>
+      <div class="row"><button class="btn" data-a="w-check" ${!SET.key || V.busy || !W.text.trim() ? 'disabled' : ''}>Check my writing</button></div>
+      <p class="note" style="margin-top:8px">Do not paste confidential work data.</p>
     </div>
-    <div class="card">${W.topic ? `<b>IELTS Task 2 Prompt</b><p style="margin:6px 0 0">${md(W.topic)}</p>` : '<p class="r" style="margin:0">Generate a realistic IELTS Writing Task 2 prompt, or paste your own.</p>'}<div class="row"><button class="btn line sm" data-a="w-topic" ${!SET.key || V.busy ? 'disabled' : ''}>${W.topic ? 'New prompt' : 'Generate prompt'}</button></div></div>` : ''}
-  <textarea data-in="w-text" style="min-height:220px" spellcheck="false" autocapitalize="sentences" placeholder="${placeholders[W.kind]}">${esc(W.text)}</textarea>
-  <div class="meta-row">
-    <span class="note ${W.kind === 'ielts' && wc >= 250 ? 'wc-ok' : ''}" id="w-wc">${writeWcText(W.text, W.kind)} · Draft autosaved</span>
-    <span class="note">Do not paste confidential work data.</span>
-  </div>
-  ${busyHtml()}${errHtml()}
-  <div class="row"><button class="btn" data-a="w-check" ${!SET.key || V.busy || !W.text.trim() ? 'disabled' : ''}>Check my writing</button></div>
-  ${W.fb ? `<h2>Feedback</h2>${fbHtml(W.fb)}` : ''}
-  ${S.writes.length ? `<h2>Previous entries</h2>${S.writes.slice().reverse().slice(0, 10).map(w => `<details class="card"><summary>${esc(fmtDate(w.d))} · ${esc(w.text.slice(0, 52))}…</summary>${fbHtml(w.fb)}</details>`).join('')}` : ''}`;
+
+    <div class="split-right">
+      ${busyHtml()}${errHtml()}
+      ${W.fb ? `<h2>Feedback</h2>${fbHtml(W.fb)}` : (!V.busy && !V.error ? `<div class="empty-guide"><b>Live Feedback Panel</b>Write on the left and press <b>Check my writing</b> (or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>). Grammar errors will be separated from optional style tips and logged automatically to <b>Notes › Errors</b>.</div>` : '')}
+      ${S.writes.length ? `<h2>Previous entries</h2>${S.writes.slice().reverse().slice(0, 10).map(w => `<details class="card"><summary>${esc(fmtDate(w.d))} · ${esc(w.text.slice(0, 52))}…</summary>${fbHtml(w.fb)}</details>`).join('')}` : ''}
+    </div>
+  </div></div>`;
 }
 
-/* ---------- Screen: Notes (Error Log & Vocabulary) ---------- */
+/* ---------- Screen: Notes (2-Column Grid on Desktop) ---------- */
 function viewLog() {
   const m = V.tmp.logMode || 'err';
   const q = S.quizzes.log;
-  if (m === 'err' && V.tmp.logQuiz && q) return `${backBtn('Error log')}<h1 style="font-size:25px">Error log drill</h1><p class="sub">Focused practice from your recurring mistakes</p>${quizHtml('log')}`;
+  if (m === 'err' && V.tmp.logQuiz && q) return `<div class="shell focus">${backBtn('Error log')}<h1 style="font-size:25px">Error log drill</h1><p class="sub">Focused practice from your recurring mistakes</p>${quizHtml('log')}</div>`;
+  let toolbarActs = '';
   let body = '';
   if (m === 'err') {
     const list = S.log.slice().sort((a, b) => b.n - a.n || (b.last > a.last ? 1 : -1));
-    body = `<div class="row" style="margin:0 0 14px">
-      ${list.length ? `<button class="btn" data-a="log-practice">Practice from log</button><button class="btn ghost" data-a="log-add">+ Add manually</button>` : `<button class="btn" data-a="log-add">+ Add manually</button><button class="btn ghost" disabled>Practice from log</button>`}
-    </div>
-    ${V.tmp.logAdd ? `<div class="card"><label class="f" style="margin-top:0">Incorrect sentence / phrase</label><input id="la-wrong"><label class="f">Correct version</label><input id="la-right"><label class="f">Category</label><select id="la-cat">${CAT_KEYS.map(c => `<option value="${c}">${esc(CATS[c])}</option>`).join('')}</select><label class="f">Why / rule note</label><input id="la-why"><div class="row"><button class="btn" data-a="log-add-save">Save entry</button></div></div>` : ''}
+    toolbarActs = list.length
+      ? `<button class="btn sm" data-a="log-practice">Practice from log</button><button class="btn ghost sm" data-a="log-add">+ Add manually</button>`
+      : `<button class="btn sm" data-a="log-add">+ Add manually</button><button class="btn ghost sm" disabled>Practice from log</button>`;
+    body = `${V.tmp.logAdd ? `<div class="card"><div class="para-grid">
+        <div><label class="f" style="margin-top:0">Incorrect sentence / phrase</label><input id="la-wrong"></div>
+        <div><label class="f" style="margin-top:0">Correct version</label><input id="la-right"></div>
+      </div><div class="para-grid" style="margin-top:8px">
+        <div><label class="f" style="margin-top:0">Category</label><select id="la-cat">${CAT_KEYS.map(c => `<option value="${c}">${esc(CATS[c])}</option>`).join('')}</select></div>
+        <div><label class="f" style="margin-top:0">Why / rule note</label><input id="la-why"></div>
+      </div><div class="row"><button class="btn" data-a="log-add-save" style="flex:0 0 auto">Save entry</button></div></div>` : ''}
     ${busyHtml()}${errHtml()}
-    ${list.length ? list.map(l => `<div class="card"><div><span class="chip">${esc(catName(l.cat))}</span><span class="chip ${l.n > 1 ? 'bad' : ''}">×${l.n}</span></div>
+    ${list.length ? `<div class="cards-grid">${list.map(l => `<div class="card"><div><span class="chip">${esc(catName(l.cat))}</span><span class="chip ${l.n > 1 ? 'bad' : ''}">×${l.n}</span></div>
       <h3 style="margin-top:8px">${esc(l.pattern)}</h3>
       <p style="margin:6px 0 0"><span style="color:var(--bad)">✗ ${esc(l.wrong)}</span><br><b class="fx">✓ ${esc(l.right)}</b></p>
       ${l.why ? `<p class="r" style="margin:6px 0 0">${esc(l.why)}</p>` : ''}
-      <div class="meta-row"><span class="note">Last seen ${esc(fmtDate(l.last))}</span><button class="btn danger sm" data-a="log-del" data-id="${l.id}">Delete</button></div></div>`).join('') : '<div class="empty">Your error log is empty. Save missed questions from any Quiz Review, or get AI feedback in Write, Opinion, Paraphrase, or the daily session.</div>'}`;
+      <div class="meta-row" style="margin-top:auto;padding-top:10px"><span class="note">Last seen ${esc(fmtDate(l.last))}</span><button class="btn danger sm" data-a="log-del" data-id="${l.id}">Delete</button></div></div>`).join('')}</div>` : '<div class="empty">Your error log is empty. Save missed questions from any Quiz Review, or get AI feedback in Write, Opinion, Paraphrase, or the daily session.</div>'}`;
   } else {
     body = `<div class="card"><label class="f" style="margin-top:0">Add word or phrase</label><div style="display:flex;gap:8px"><input id="v-new" placeholder="e.g. sought-after"><button class="btn" data-a="v-add" style="flex:none">Save</button></div></div>
     ${busyHtml()}${errHtml()}
-    ${S.vocab.length ? S.vocab.slice().reverse().map(v => `<div class="card"><h3>${esc(v.term)}</h3>
+    ${S.vocab.length ? `<div class="cards-grid">${S.vocab.slice().reverse().map(v => `<div class="card"><h3>${esc(v.term)}</h3>
       ${v.meaning ? `<p class="r" style="margin:4px 0">${esc(v.meaning)}${v.idn ? ' · <i>' + esc(v.idn) + '</i>' : ''}</p>` : ''}
-      ${v.ctx ? `<p style="font-size:15px;margin:4px 0">“${esc(v.ctx)}”</p>` : ''}
-      ${v.example && v.example !== v.ctx ? `<p style="font-size:15px;margin:4px 0">“${esc(v.example)}”</p>` : ''}
+      ${v.ctx ? `<p style="font-size:14.5px;margin:4px 0">“${esc(v.ctx)}”</p>` : ''}
+      ${v.example && v.example !== v.ctx ? `<p style="font-size:14.5px;margin:4px 0">“${esc(v.example)}”</p>` : ''}
       ${v.note ? `<p class="note" style="margin:4px 0">${esc(v.note)}</p>` : ''}
-      ${V.tmp.vuse === v.id ? `<label class="f">Write your own sentence using "${esc(v.term)}"</label><textarea data-in="vuse" rows="2" style="min-height:76px">${esc(V.tmp.vuseText || '')}</textarea>${V.tmp.vuseFb ? fbHtml(V.tmp.vuseFb) : `<div class="row"><button class="btn" data-a="v-use-check" data-id="${v.id}" ${V.busy ? 'disabled' : ''}>Check sentence</button></div>`}` : ''}
-      <div class="row">${!v.meaning ? `<button class="btn line sm" data-a="v-fill" data-id="${v.id}" ${!SET.key || V.busy ? 'disabled' : ''}>Fill definition (AI)</button>` : ''}${SET.key && V.tmp.vuse !== v.id ? `<button class="btn line sm" data-a="v-use" data-id="${v.id}">Use in a sentence</button>` : ''}<button class="btn danger sm" data-a="v-del" data-id="${v.id}" style="flex:0 0 auto">Delete</button></div></div>`).join('') : '<div class="empty">No vocabulary saved yet. Highlight words while reading an article or add them above.</div>'}`;
+      ${V.tmp.vuse === v.id ? `<label class="f">Write your own sentence using "${esc(v.term)}"</label><textarea data-in="vuse" rows="2" style="min-height:76px">${esc(V.tmp.vuseText || '')}</textarea>${V.tmp.vuseFb ? fbHtml(V.tmp.vuseFb) : `<div class="row"><button class="btn sm" data-a="v-use-check" data-id="${v.id}" ${V.busy ? 'disabled' : ''}>Check sentence</button></div>`}` : ''}
+      <div class="row" style="margin-top:auto;padding-top:10px">${!v.meaning ? `<button class="btn line sm" data-a="v-fill" data-id="${v.id}" ${!SET.key || V.busy ? 'disabled' : ''}>Fill definition (AI)</button>` : ''}${SET.key && V.tmp.vuse !== v.id ? `<button class="btn line sm" data-a="v-use" data-id="${v.id}">Use in a sentence</button>` : ''}<button class="btn danger sm" data-a="v-del" data-id="${v.id}" style="flex:0 0 auto">Delete</button></div></div>`).join('')}</div>` : '<div class="empty">No vocabulary saved yet. Highlight words while reading an article or add them above.</div>'}`;
   }
-  return `${header('Notes', 'Your personal error log and vocabulary bank')}
-  <div class="seg"><button aria-pressed="${m === 'err'}" data-a="log-mode" data-v="err">Errors (${S.log.length})</button><button aria-pressed="${m === 'voc'}" data-a="log-mode" data-v="voc">Vocabulary (${S.vocab.length})</button></div>
-  ${body}`;
+  return `<div class="shell">${header('Notes', 'Your personal error log and vocabulary bank')}
+  <div class="toolbar-row">
+    <div class="seg"><button aria-pressed="${m === 'err'}" data-a="log-mode" data-v="err">Errors (${S.log.length})</button><button aria-pressed="${m === 'voc'}" data-a="log-mode" data-v="voc">Vocabulary (${S.vocab.length})</button></div>
+    ${toolbarActs ? `<div class="toolbar-acts">${toolbarActs}</div>` : ''}
+  </div>
+  ${body}</div>`;
 }
 
 function diagAfter() {
@@ -1083,14 +1253,14 @@ function diagAfter() {
   if (!dr || !S.quizzes.diag || !S.quizzes.diag.recorded) return '';
   const order = S.weekOrder || WEEKS;
   return `<div style="margin:12px 0 8px"><p style="margin:0 0 6px;font-size:14.5px"><b>Your 4-week plan has been re-ordered (weakest first):</b></p><ol style="margin:0;padding-left:20px;font-size:14.5px">${order.map(p => `<li>${p.map(c => esc(CATS[c])).join(' + ')}</li>`).join('')}</ol></div>
-  ${SET.key ? `<div class="row"><button class="btn line sm" data-a="diag-ai" ${V.busy ? 'disabled' : ''}>${dr.ai ? 'Refresh AI analysis' : 'Get AI analysis'}</button></div>` : ''}${dr.ai ? `<div class="lesson" style="margin-top:12px">${md(dr.ai)}</div>` : ''}`;
+  ${SET.key ? `<div class="row"><button class="btn line sm" data-a="diag-ai" ${V.busy ? 'disabled' : ''} style="flex:0 0 auto">${dr.ai ? 'Refresh AI analysis' : 'Get AI analysis'}</button></div>` : ''}${dr.ai ? `<div class="lesson" style="margin-top:12px">${md(dr.ai)}</div>` : ''}`;
 }
 
 /* ---------- Screen: Settings ---------- */
 function viewSet() {
   const models = SET.models.length ? SET.models : [SET.model];
   const keyVal = V.tmp.keyInput != null ? V.tmp.keyInput : SET.key;
-  return `${backBtn()}<h1>Settings</h1><p class="sub">All data stays locally in this browser</p>
+  return `<div class="shell focus">${backBtn()}<h1>Settings</h1><p class="sub">All data stays locally in this browser</p>
   <h2>Gemini API key</h2>
   <details class="card" ${SET.key ? '' : 'open'}><summary>How to get a free API key</summary>
     <ol class="howto">
@@ -1105,19 +1275,19 @@ function viewSet() {
   ${busyHtml()}${errHtml()}
   <label class="f">AI Model</label>
   <select id="set-model">${models.map(m => `<option ${m === SET.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
-  <p class="note">"gemini-flash-latest" works well for daily use. If quota runs out, try a model ending in "lite".</p>
+  <p class="note"><b>Recommended:</b> models with <b>"flash-lite"</b> respond in a few seconds and avoid timeouts when generating quizzes from long articles.</p>
   <h2>Learner profile</h2>
   <p class="note">Included in AI prompts whenever your writing is checked or custom questions are generated.</p>
   <textarea id="set-profile" style="min-height:170px">${esc(SET.profile)}</textarea>
-  <div class="row"><button class="btn ghost" data-a="set-profile-save">Save profile</button></div>
+  <div class="row"><button class="btn ghost" data-a="set-profile-save" style="flex:0 0 auto">Save profile</button></div>
   <h2>Cloud sync</h2>
   <div id="sync-box"></div>
   <h2>Data backup</h2>
   <p class="note">Export a backup once a month. Your API key is never included in backups.</p>
   <div class="row"><button class="btn ghost" data-a="export">Export backup</button><label class="btn ghost" style="cursor:pointer">Restore / import<input id="import" type="file" accept="application/json,.json" style="display:none"></label></div>
   <h2>Danger zone</h2>
-  <div class="row"><button class="btn danger" data-a="reset">Reset all practice data</button></div>
-  <p class="note" style="margin-top:20px">English Coach · Offline bank: 20 diagnostic Qs, ${BANK.length} practice Qs, ${MOCK_MC.length + MOCK_WE.length} exam items, ${Object.values(CONCEPTS).flat().length} concept cards.</p>`;
+  <div class="row"><button class="btn danger" data-a="reset" style="flex:0 0 auto">Reset all practice data</button></div>
+  <p class="note" style="margin-top:20px">English Coach · Offline bank: 20 diagnostic Qs, ${BANK.length} practice Qs, ${MOCK_MC.length + MOCK_WE.length} exam items, ${Object.values(CONCEPTS).flat().length} concept cards.</p></div>`;
 }
 
 /* ---------- Render & Sub-flow Detection ---------- */
@@ -1160,30 +1330,72 @@ function plDraw() {
 async function syncPlayer() {
   const el = $('#player'); if (!el) return;
   const st = curListenSet();
-  if (!st) { if (PL.set) { const a = $('#pl-a'); if (a) a.pause(); PL.set = null; PL.tracks = null; el.innerHTML = ''; el.classList.remove('stk'); } el.hidden = true; return; }
+  if (!st) {
+    if (PL.set) {
+      const a = $('#pl-a'); if (a) a.pause();
+      if (PL.url) { URL.revokeObjectURL(PL.url); PL.url = null; }
+      PL.set = null; PL.tracks = null; el.innerHTML = ''; el.classList.remove('stk');
+    }
+    el.hidden = true; return;
+  }
   el.hidden = false;
   if (PL.set === st) return;
   PL.set = st; PL.i = 0; PL.tracks = null; el.innerHTML = '<div class="plr note">Loading audio...</div>';
   try { const v = await audGet(st.id); if (PL.set === st) { PL.tracks = v; plDraw(); } } catch { if (PL.set === st) plDraw(); }
 }
 
+function shortModelName(m) {
+  return String(m || '').replace(/^gemini-/, '').replace(/-latest$/, '');
+}
+
 function render() {
   const t = V.tab;
   const html = t === 'set' ? viewSet() : t === 'home' ? viewHome() : t === 'read' ? viewRead() : t === 'write' ? viewWrite() : viewLog();
   $('#app').innerHTML = html;
-  $('#tabs').innerHTML = `<div class="tabbar-in">${TABS.map(([k, l]) => `<button data-a="tab" data-v="${k}" ${t === k ? 'aria-current="page"' : ''}>${ICON[k]}<span>${l}</span></button>`).join('')}</div>`;
+  const counts = {read: S.mats.length + BOOKS.length, log: S.log.length};
+  $('#tabs').innerHTML = `
+    <div class="side-brand">
+      <img src="icon-180.png" alt="English Coach">
+      <div><b>English Coach</b><small>B2 → C1 Studio</small></div>
+    </div>
+    <div class="tabbar-in">${TABS.map(([k, l]) => `<button data-a="tab" data-v="${k}" ${t === k ? 'aria-current="page"' : ''}>${ICON[k]}<span>${l}</span>${counts[k] ? `<span class="nav-cnt">${counts[k]}</span>` : ''}</button>`).join('')}</div>
+    <div class="side-foot">
+      <div class="side-pill"><span>🔥 Streak</span><b>${streak()} day(s)</b></div>
+      <div class="side-pill"><span style="display:inline-flex;align-items:center;gap:6px"><i class="ai-dot ${SET.key ? 'on' : ''}"></i>AI</span><b title="${esc(SET.key ? SET.model : 'Not connected')}">${esc(SET.key ? shortModelName(SET.model) : 'Off')}</b></div>
+      <button type="button" class="side-set" data-a="go-set">${ICON.gear}<span>Settings</span></button>
+    </div>`;
   document.body.classList.toggle('hide-tabs', isSubFlow());
   syncPlayer();
   if (window.syncUI) window.syncUI();
 }
 
-function go(tab) { V.tab = tab; V.view = null; V.error = null; V.tmp.logQuiz = false; V.prevTab = tab === 'set' ? V.prevTab : tab; render(); window.scrollTo(0, 0); }
+function go(tab) {
+  clearRunState();
+  V.tab = tab; V.view = null; V.tmp.logQuiz = false; V.prevTab = tab === 'set' ? V.prevTab : tab;
+  render(); window.scrollTo(0, 0);
+}
 
-async function run(label, fn) {
+async function run(label, fn, opts = {}) {
   if (V.busy) return;
-  V.busy = label; V.error = null; render();
-  try { await fn(); } catch (e) { V.error = e.message || String(e); }
-  V.busy = null; render();
+  V.busy = label;
+  V.busyAt = Date.now();
+  V.error = null;
+  V.cancelled = false;
+  V.lastRun = {label, fn, opts};
+  render();
+  try {
+    await fn();
+    V.lastRun = null;
+  } catch (e) {
+    if (e && e.isCancel) {
+      V.error = null;
+    } else {
+      V.error = (e && e.message ? e.message : String(e)) + (opts.softErrSuffix || '');
+    }
+  }
+  V.busy = null;
+  V.busyAt = 0;
+  render();
 }
 
 function startSession() {
@@ -1237,8 +1449,20 @@ function pulsePop(el) {
 /* ---------- Actions ---------- */
 const A = {
   tab: el => go(el.dataset.v),
-  'go-set': () => { V.prevTab = V.tab === 'set' ? V.prevTab : V.tab; V.tab = 'set'; V.error = null; V.tmp.keyInput = null; render(); window.scrollTo(0, 0); },
+  'go-set': () => { clearRunState(); V.prevTab = V.tab === 'set' ? V.prevTab : V.tab; V.tab = 'set'; V.tmp.keyInput = null; render(); window.scrollTo(0, 0); },
+  'toggle-cats': () => { V.tmp.showAllCats = !V.tmp.showAllCats; render(); },
+  'ai-cancel': () => {
+    if (V.ctl) { V.cancelled = true; try { V.ctl.abort(); } catch {} V.ctl = null; }
+    V.busy = null; V.busyAt = 0; V.error = null;
+    render(); toast('Request cancelled.');
+  },
+  'ai-retry': () => {
+    if (!V.lastRun) return;
+    const {label, fn, opts} = V.lastRun;
+    run(label, fn, opts);
+  },
   back: () => {
+    clearRunState();
     if (V.tab === 'set') return go(V.prevTab || 'home');
     if (V.tab === 'home' && S.session && !S.session.finished && !V.hideSes) {
       const s = S.session;
@@ -1246,7 +1470,7 @@ const A = {
       const ref = s.resumedAt || s.stepAt;
       if (ref) s.elapsed[s.step] += Math.max(0, Math.floor((Date.now() - ref) / 1000));
       s.resumedAt = null; s.stepAt = null;
-      V.hideSes = true; V.error = null; save(); render();
+      V.hideSes = true; save(); render();
       return toast('Session saved & timer paused.');
     }
     if (V.view && V.view.k === 'mock' && S.quizzes.mock && !S.quizzes.mock.done) {
@@ -1257,7 +1481,7 @@ const A = {
       toast('Mock test paused. Resume anytime from Home.');
     }
     if (V.tab === 'log' && V.tmp.logQuiz) { V.tmp.logQuiz = false; return render(); }
-    V.view = null; V.error = null; render(); window.scrollTo(0, 0);
+    V.view = null; render(); window.scrollTo(0, 0);
   },
   // Quiz navigation
   'q-j': el => { const q = S.quizzes[el.dataset.k]; const a = q.ans[q.idx]; a.j = el.dataset.v; if (a.j === 'bad' && !a.t) a.t = q.items[q.idx].s; save(); render(); },
@@ -1297,7 +1521,7 @@ const A = {
       const a = q.ans[i];
       wrong = a.c != null ? it.o[a.c] : '(unanswered)';
       right = it.o[it.a];
-      ctx = it.q.slice(0, 220);
+      ctx = String(it.q || it.tr || (it.cat === 'listen' ? 'Listening #' + (it.n || i + 1) : '')).slice(0, 220);
       pattern = `${catName(it.cat)}: "${right}"`;
     } else if (it.t === 'we') {
       const L = ['A', 'B', 'C', 'D'];
@@ -1329,7 +1553,7 @@ const A = {
     V.tab = 'home'; render(); window.scrollTo(0, 0);
   },
   // Mock Test
-  'mock-open': () => { V.view = {t: 'mock-setup'}; V.error = null; render(); window.scrollTo(0, 0); },
+  'mock-open': () => { clearRunState(); V.view = {t: 'mock-setup'}; render(); window.scrollTo(0, 0); },
   'mock-len': el => { V.tmp.mockLen = +el.dataset.v; render(); },
   'mock-start': () => {
     const len = V.tmp.mockLen || 10;
@@ -1337,7 +1561,7 @@ const A = {
     const items = buildMockItems(len);
     newQuiz('mock', items, {isMock: true, timeLimit: mins * 60, endAt: Date.now() + mins * 60 * 1000, pausedLeft: null});
     V.view = {t: 'check', k: 'mock', from: 'home'};
-    V.error = null; render(); window.scrollTo(0, 0);
+    clearRunState(); render(); window.scrollTo(0, 0);
   },
   'mock-resume': () => {
     const mq = S.quizzes.mock;
@@ -1351,15 +1575,17 @@ const A = {
   },
   // Diagnostic & progress check
   'diag-start': () => {
+    clearRunState();
     if (!S.quizzes.diag || S.quizzes.diag.done) newQuiz('diag', DIAG_ITEMS.slice());
-    V.view = {t: 'check', k: 'diag', from: 'home'}; V.error = null; render(); window.scrollTo(0, 0);
+    V.view = {t: 'check', k: 'diag', from: 'home'}; render(); window.scrollTo(0, 0);
   },
   'check-start': () => {
+    clearRunState();
     const seen = new Set(Object.keys(S.stats));
     let items = [];
     CAT_KEYS.forEach(c => { const pool = shuffle(BANK_ITEMS.filter(i => i.cat === c)); pool.sort((a, b) => seen.has(a.id) - seen.has(b.id)); items = items.concat(pool.slice(0, c === 'cx' || c === 'ss' || c === 'art' || c === 'wf' ? 2 : 3)); });
     newQuiz('check', shuffle(items).slice(0, 20));
-    V.view = {t: 'check', k: 'check', from: 'home'}; V.error = null; render(); window.scrollTo(0, 0);
+    V.view = {t: 'check', k: 'check', from: 'home'}; render(); window.scrollTo(0, 0);
   },
   'diag-ai': () => run('Analysing diagnostic results...', async () => {
     const q = S.quizzes.diag, dr = S.diagResult;
@@ -1373,8 +1599,8 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     save();
   }),
   // Daily session
-  'ses-start': () => { V.hideSes = false; startSession(); },
-  'ses-resume': () => { V.hideSes = false; if (S.session) { S.session.resumedAt = Date.now(); save(); } render(); window.scrollTo(0, 0); },
+  'ses-start': () => { clearRunState(); V.hideSes = false; startSession(); },
+  'ses-resume': () => { clearRunState(); V.hideSes = false; if (S.session) { S.session.resumedAt = Date.now(); save(); } render(); window.scrollTo(0, 0); },
   'ses-next': () => {
     const s = S.session;
     if (s.step === 2 && s.sents.filter(x => x.trim()).length < 3) return toast('Write all 3 sentences first.');
@@ -1382,7 +1608,7 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     s.elapsed = s.elapsed || [0, 0, 0, 0];
     const ref = s.resumedAt || s.stepAt;
     if (ref) s.elapsed[s.step] += Math.max(0, Math.floor((Date.now() - ref) / 1000));
-    s.step++; s.resumedAt = Date.now(); s.stepAt = null; V.error = null; save(); render(); window.scrollTo(0, 0);
+    s.step++; s.resumedAt = Date.now(); s.stepAt = null; clearRunState(); save(); render(); window.scrollTo(0, 0);
   },
   'ses-lesson': () => run('Preparing mini-lesson...', async () => {
     const s = S.session, c = CONCEPTS[s.cat][s.ci % CONCEPTS[s.cat].length];
@@ -1403,7 +1629,7 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
   }),
   'ses-end': () => { const s = S.session; s.finished = true; markActivity('session', s.cat); save(); render(); window.scrollTo(0, 0); toast('Session logged for today!'); },
   // Extra drills
-  'extra-bank': () => { const cats = weakestCats().slice(0, 2); newQuiz('extra_bank', shuffle(pickBank(cats, 5))); V.view = {t: 'check', k: 'extra_bank', from: 'home'}; render(); window.scrollTo(0, 0); },
+  'extra-bank': () => { clearRunState(); const cats = weakestCats().slice(0, 2); newQuiz('extra_bank', shuffle(pickBank(cats, 5))); V.view = {t: 'check', k: 'extra_bank', from: 'home'}; render(); window.scrollTo(0, 0); },
   'extra-ai': () => {
     if (!SET.key) { toast('Add a Gemini API key in Settings first.'); return A['go-set'](); }
     run('Generating 5 questions from your error log...', async () => {
@@ -1415,8 +1641,9 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     });
   },
   // Reading
-  'book-open': el => { V.view = {t: 'book', id: el.dataset.id}; V.error = null; render(); window.scrollTo(0, 0); },
+  'book-open': el => { clearRunState(); V.view = {t: 'book', id: el.dataset.id}; render(); window.scrollTo(0, 0); },
   'book-set': el => {
+    clearRunState();
     const b = BOOKS.find(x => x.id === V.view.id), set = b.sets.find(x => x.id === el.dataset.id);
     const P = set.passages || {};
     const T = set.talks || [];
@@ -1427,10 +1654,10 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
   },
   'pl-back': () => { const a = $('#pl-a'); if (a) a.currentTime = Math.max(0, a.currentTime - 5); },
   'pl-del': async () => { if (!PL.set || !confirm('Remove the audio for this set from this phone?')) return; await audPut(PL.set.id, null); PL.tracks = null; plDraw(); },
-  'book-back': () => { V.view = {t: 'book', id: V.view.book}; render(); window.scrollTo(0, 0); },
+  'book-back': () => { clearRunState(); V.view = {t: 'book', id: V.view.book}; render(); window.scrollTo(0, 0); },
   'book-del': el => { if (!confirm('Remove this book from this device? You can re-import it anytime.')) return; BOOKS = BOOKS.filter(b => b.id !== el.dataset.id); saveBooks(); V.view = null; render(); },
-  'mat-add': () => { V.view = {t: 'add'}; V.tmp.extract = null; V.error = null; render(); window.scrollTo(0, 0); },
-  'add-mode': el => { V.tmp.addMode = el.dataset.v; V.tmp.extract = null; V.error = null; render(); },
+  'mat-add': () => { clearRunState(); V.view = {t: 'add'}; V.tmp.extract = null; render(); window.scrollTo(0, 0); },
+  'add-mode': el => { clearRunState(); V.tmp.addMode = el.dataset.v; V.tmp.extract = null; render(); },
   'add-paste': async () => {
     try {
       const t = await navigator.clipboard.readText();
@@ -1457,19 +1684,23 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     run('Extracting text from ' + files.length + ' file(s)...', async () => { const r = await aiExtract(files); V.tmp.extract = {title: r.title || 'Book page', text: r.text, src: 'file'}; });
   },
   'add-save-ex': () => { const e = V.tmp.extract; addMat({title: $('#ex-title').value.trim() || e.title, text: $('#ex-text').value.trim(), src: e.src, url: e.url}); },
-  'mat-open': el => { V.view = {t: 'mat', id: el.dataset.id}; V.tmp.matMode = 'read'; V.tmp.sel = ''; V.tmp.vlist = null; V.tmp.para = null; V.tmp.resp = null; V.error = null; render(); window.scrollTo(0, 0); },
+  'mat-open': el => { clearRunState(); V.view = {t: 'mat', id: el.dataset.id}; V.tmp.matMode = 'read'; V.tmp.sel = ''; V.tmp.vlist = null; V.tmp.para = null; V.tmp.resp = null; render(); window.scrollTo(0, 0); },
   'mat-mode': el => {
-    const mode = el.dataset.v; V.tmp.matMode = mode; V.error = null;
+    clearRunState();
+    const mode = el.dataset.v; const force = el.dataset.force === '1';
+    V.tmp.matMode = mode;
     const m = S.mats.find(x => x.id === V.view.id);
     const qk = 'mat_' + m.id;
     if (!SET.key || mode === 'read' || mode === 'resp') return render();
-    if (mode === 'quiz' && !(S.quizzes[qk] && !S.quizzes[qk].done)) return run('Generating questions from reading...', async () => { newQuiz(qk, await aiItems(6, weakestCats().slice(0, 4), {text: m.text}), {mat: m.id}); });
+    if (mode === 'quiz' && (force || !(S.quizzes[qk] && !S.quizzes[qk].done))) {
+      return run('Generating questions from reading...', async () => { newQuiz(qk, await aiItems(6, weakestCats().slice(0, 4), {text: m.text}), {mat: m.id}); });
+    }
     if (mode === 'vocab' && !V.tmp.vlist) return run('Selecting high-value vocabulary...', async () => {
-      const r = await gemini({json: true, prompt: `From the text below, pick 8 words, phrases or collocations that are worth learning to use actively at B2+/C1 level (useful in academic, professional or IELTS writing; not rare jargon or names). Return JSON: {"items":[{"term":"...","meaning":"simple English definition","id":"Indonesian equivalent","example":"the sentence from the text where it appears","note":"collocation, preposition or register tip"}]}\nTEXT:\n${TQ}${m.text.slice(0, 8000)}${TQ}`});
+      const r = await gemini({json: true, prompt: `From the text below, pick 8 words, phrases or collocations that are worth learning to use actively at B2+/C1 level (useful in academic, professional or IELTS writing; not rare jargon or names). Return JSON: {"items":[{"term":"...","meaning":"simple English definition","id":"Indonesian equivalent","example":"the sentence from the text where it appears","note":"collocation, preposition or register tip"}]}\nTEXT:\n${TQ}${trimPassage(m.text, 4500)}${TQ}`});
       V.tmp.vlist = r.items || [];
     });
     if (mode === 'para' && !V.tmp.para) return run('Picking sentences to paraphrase...', async () => {
-      const r = await gemini({json: true, prompt: `From the text below, choose 3 sentences that are good for paraphrasing practice (rich in structure, 15-35 words, meaningful on their own). Copy them exactly. Return JSON: {"sentences":["...","...","..."]}\nTEXT:\n${TQ}${m.text.slice(0, 8000)}${TQ}`});
+      const r = await gemini({json: true, prompt: `From the text below, choose 3 sentences that are good for paraphrasing practice (rich in structure, 15-35 words, meaningful on their own). Copy them exactly. Return JSON: {"sentences":["...","...","..."]}\nTEXT:\n${TQ}${trimPassage(m.text, 4500)}${TQ}`});
       V.tmp.para = {sents: (r.sentences || []).slice(0, 3), ans: [], fb: []};
     });
     render();
@@ -1500,7 +1731,7 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
   },
   'mat-del': () => { if (!confirm('Delete this reading?')) return; S.mats = S.mats.filter(x => x.id !== V.view.id); V.view = null; save(); render(); },
   // Write + IELTS 40:00 timer
-  'w-kind': el => { V.tmp.w.kind = el.dataset.v; V.tmp.w.fb = null; DRF.wKind = el.dataset.v; saveDraft(); render(); },
+  'w-kind': el => { clearRunState(); V.tmp.w.kind = el.dataset.v; V.tmp.w.fb = null; DRF.wKind = el.dataset.v; saveDraft(); render(); },
   'ielts-toggle': () => {
     if (V.tmp.ieltsRun) {
       V.tmp.ieltsSec = V.tmp.ieltsEnd ? Math.max(0, Math.floor((V.tmp.ieltsEnd - Date.now()) / 1000)) : V.tmp.ieltsSec;
@@ -1524,7 +1755,7 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     run('Reviewing your writing...', async () => { W.fb = await aiCorrect([text], task); S.writes.push({d: today(), text: text.slice(0, 3000), fb: W.fb}); if (S.writes.length > 30) S.writes.shift(); save(); });
   },
   // Notes
-  'log-mode': el => { V.tmp.logMode = el.dataset.v; V.tmp.logQuiz = false; V.error = null; render(); },
+  'log-mode': el => { clearRunState(); V.tmp.logMode = el.dataset.v; V.tmp.logQuiz = false; render(); },
   'log-add': () => { V.tmp.logAdd = !V.tmp.logAdd; render(); },
   'log-add-save': () => {
     const w = $('#la-wrong').value.trim(), r = $('#la-right').value.trim(); if (!w || !r) return toast('Enter both incorrect and correct versions.');
@@ -1552,27 +1783,36 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
   },
   // Plan reset
   'plan-reset': () => { if (!confirm('Restart the 4-week plan from today?')) return; S.start = today(); save(); render(); },
-  // Settings (validate API key before saving)
+  // Settings (validate API key before saving; combines v11 multi-model test + v8 flash-lite default & Cancel support)
   'set-key-save': () => {
     const candidateKey = $('#set-key').value.trim();
     const candidateModel = $('#set-model').value || SET.model;
+    const hadList = SET.models && SET.models.length > 0;
     V.tmp.keyInput = candidateKey;
     if (!candidateKey) { SET.key = ''; saveSet(); V.tmp.keyInput = null; return render(); }
     run('Testing connection...', async () => {
-      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': candidateKey}}).catch(() => { throw new Error('Could not connect. Check your internet connection.'); });
-      const d = await r.json().catch(() => ({}));
+      const ctl0 = new AbortController(); V.ctl = ctl0; V.cancelled = false;
+      const tm0 = setTimeout(() => ctl0.abort(), 30000);
+      let r, d;
+      try {
+        r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', {headers: {'x-goog-api-key': candidateKey}, signal: ctl0.signal});
+        d = await r.json().catch(() => ({}));
+      } catch (e) {
+        if (e.name === 'AbortError' && V.cancelled) { const ce = new Error('CANCELLED'); ce.isCancel = true; throw ce; }
+        throw new Error(e.name === 'AbortError' ? 'Connection test timed out. Check your internet and try again.' : 'Could not connect. Check your internet connection.');
+      } finally { clearTimeout(tm0); if (V.ctl === ctl0) V.ctl = null; }
       if (!r.ok) throw new Error(friendlyError(r.status, d.error && d.error.message));
       const ms = (d.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, ''))
         .filter(n => /^gemini/.test(n) && !/(tts|image|live|audio|embed|transcribe|robotics|computer|native)/i.test(n));
-      let chosen = candidateModel;
-      if (ms.length && !ms.includes(chosen)) chosen = ms.find(n => n === 'gemini-flash-latest') || ms.find(n => /flash/.test(n) && !/lite|preview|exp/.test(n)) || ms[0];
+      let chosen = (hadList && ms.includes(candidateModel)) ? candidateModel : pickPreferredModel(ms);
       SET.key = candidateKey; SET.model = chosen; if (ms.length) SET.models = ms;
       V.tmp.keyInput = null; saveSet();
       const tries = [chosen, ...ms.filter(n => n !== chosen && /lite/.test(n) && !/preview|exp/.test(n)).slice(0, 2), ...ms.filter(n => n !== chosen && /flash/.test(n) && !/lite|preview|exp/.test(n)).slice(0, 1)];
       let lastMsg = '';
       for (const m of [...new Set(tries)]) {
+        if (V.cancelled) { const ce = new Error('CANCELLED'); ce.isCancel = true; throw ce; }
         V.busy = 'Testing ' + m + '...'; render();
-        const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 30000);
+        const ctl = new AbortController(); V.ctl = ctl; const tm = setTimeout(() => ctl.abort(), 30000);
         try {
           const tr = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(m) + ':generateContent', {
             method: 'POST', headers: {'content-type': 'application/json', 'x-goog-api-key': candidateKey}, signal: ctl.signal,
@@ -1581,8 +1821,11 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
           if (tr.ok) { SET.model = m; saveSet(); toast('Connected! Model: ' + m); return; }
           lastMsg = friendlyError(tr.status, td.error && td.error.message) + (td.error && td.error.message ? ' (' + td.error.message.slice(0, 120) + ')' : '');
           if (tr.status === 400 || tr.status === 403) { SET.key = ''; saveSet(); throw new Error(lastMsg); }
-        } catch (e) { if (!SET.key) throw e; lastMsg = lastMsg || (e.name === 'AbortError' ? 'The model took too long to answer.' : 'Could not connect.'); }
-        finally { clearTimeout(tm); }
+        } catch (e) {
+          if (e.name === 'AbortError' && V.cancelled) { const ce = new Error('CANCELLED'); ce.isCancel = true; throw ce; }
+          if (!SET.key) throw e;
+          lastMsg = lastMsg || (e.name === 'AbortError' ? 'The model took too long to answer.' : 'Could not connect.');
+        } finally { clearTimeout(tm); if (V.ctl === ctl) V.ctl = null; }
       }
       throw new Error('Your key is valid and saved ✓. But Gemini could not answer the test right now: ' + lastMsg + ' AI features will work once Google\'s servers recover. Try again later, or pick a "lite" model below.');
     });
@@ -1623,14 +1866,47 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[role="button"][data-a]')) {
     e.preventDefault(); const f = A[e.target.dataset.a]; if (f) { pulsePop(e.target); f(e.target); }
+    return;
+  }
+  // Ctrl/Cmd + Enter shortcuts inside editors
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+    const k = e.target.dataset && e.target.dataset.in;
+    if (k === 'w-text') { const b = $('[data-a="w-check"]'); if (b && !b.disabled) { e.preventDefault(); A['w-check'](); } return; }
+    if (k === 'resp') { const b = $('[data-a="resp-check"]'); if (b && !b.disabled) { e.preventDefault(); A['resp-check'](); } return; }
+    if (k === 'q-t') {
+      const kind = e.target.dataset.k; const q = S.quizzes[kind];
+      if (q) { e.preventDefault(); if (q.idx < q.items.length - 1) A['q-next']({dataset: {k: kind}}); else A['q-finish']({dataset: {k: kind}}); }
+      return;
+    }
   }
   if (e.key === 'Enter') {
-    if (e.target.id === 'v-new') { e.preventDefault(); A['v-add'](); }
-    else if (e.target.id === 'add-url') { e.preventDefault(); A['add-fetch'](); }
-    else if (e.target.id === 'set-key') { e.preventDefault(); A['set-key-save'](); }
+    if (e.target.id === 'v-new') { e.preventDefault(); A['v-add'](); return; }
+    if (e.target.id === 'add-url') { e.preventDefault(); A['add-fetch'](); return; }
+    if (e.target.id === 'set-key') { e.preventDefault(); A['set-key-save'](); return; }
+  }
+  // Desktop quiz keyboard navigation when not typing in an input/textarea
+  if (!/INPUT|TEXTAREA|SELECT/.test(e.target.tagName) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const qEl = $('[data-active-quiz]');
+    if (qEl) {
+      const kind = qEl.dataset.activeQuiz, q = S.quizzes[kind];
+      if (q && !q.done) {
+        const it = q.items[q.idx];
+        if (e.key === 'ArrowLeft' && q.idx > 0) { e.preventDefault(); A['q-prev']({dataset: {k: kind}}); }
+        else if (e.key === 'ArrowRight' && q.idx < q.items.length - 1) { e.preventDefault(); A['q-next']({dataset: {k: kind}}); }
+        else if (it && it.t) {
+          const map = {a: 0, b: 1, c: 2, d: 3, '1': 0, '2': 1, '3': 2, '4': 3};
+          const pick = map[e.key.toLowerCase()];
+          if (pick != null && (!it.o || pick < it.o.length)) { e.preventDefault(); A['q-c']({dataset: {k: kind, v: String(pick)}}); }
+        }
+      }
+    }
   }
 });
-document.addEventListener('toggle', e => { const d = e.target; if (d.dataset && d.dataset.ps && d.closest('.card')) V.tmp.psClosed = !d.open; }, true);
+document.addEventListener('toggle', e => {
+  const d = e.target;
+  if (d.dataset && d.dataset.ps && d.closest('.card')) V.tmp.psClosed = !d.open;
+  if (d.dataset && d.dataset.planFold) V.tmp.planOpen = d.open;
+}, true);
 document.addEventListener('input', e => {
   const el = e.target, k = el.dataset && el.dataset.in;
   if (!k) return;
@@ -1730,8 +2006,12 @@ document.addEventListener('selectionchange', () => {
   }
 });
 
-// Unified 1-second timer tick (Daily Session, Timed Mock Test, IELTS 40:00 Timer)
+// Unified 1-second timer tick (Busy elapsed, Daily Session, Timed Mock Test, IELTS 40:00 Timer)
 setInterval(() => {
+  if (V.busy && V.busyAt) {
+    const bs = $('#busy-sec');
+    if (bs) bs.textContent = Math.max(0, Math.floor((Date.now() - V.busyAt) / 1000)) + 's';
+  }
   const st = $('#timer'); const s = S.session;
   if (st && s && !s.finished && !V.hideSes) {
     const left = stepLeft(s);

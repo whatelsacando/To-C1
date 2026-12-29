@@ -1,5 +1,5 @@
-const CACHE = 'english-coach-v12';
-const FILES = ['./', './index.html', './app.js', './bank.js', './sync.js', './firebase.js', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
+const CACHE = 'english-coach-v13';
+const FILES = ['./', './index.html', './app.js?v=13', './bank.js?v=13', './sync.js?v=13', './firebase.js', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

@@ -476,15 +476,52 @@ u.ul.good{text-decoration-color:var(--ok);background:var(--oks);border-radius:4p
 @media(min-width:640px){.cdg{grid-template-columns:repeat(4,1fr)}}
 .cdg .btn{flex-direction:column;gap:0;min-height:54px;cursor:pointer}
 .psg.tr .psl p{text-indent:0}
+
+/* Bing / Word Dictionary Vocabulary UI */
+.quick-add-card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:16px;box-shadow:var(--sh)}
+.quick-add-row{display:flex;gap:10px;align-items:center}
+@media(max-width:639px){.quick-add-row{flex-direction:column;align-items:stretch}}
+label.fl{display:block;font-size:12.5px;font-weight:650;color:var(--mute);margin:0 0 5px}
+.form-panel{background:var(--surface);border:1.5px solid var(--acc);border-radius:16px;padding:18px;margin-bottom:18px;box-shadow:0 8px 24px rgba(54,89,133,.1)}
+.form-grid-2{display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:12px}
+@media(min-width:640px){.form-grid-2{grid-template-columns:repeat(2,1fr)}}
+.form-field{margin-bottom:12px}
+.form-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.vocab-grid{display:grid;grid-template-columns:1fr;gap:14px;align-items:start}
+@media(min-width:768px){.vocab-grid{grid-template-columns:repeat(2,1fr);gap:16px}}
+.dict-card{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:20px;box-shadow:var(--sh);display:flex;flex-direction:column;transition:border-color .15s,box-shadow .2s}
+.dict-card:hover{border-color:color-mix(in srgb,var(--acc) 35%,var(--line));box-shadow:var(--sh-pop)}
+.dict-headword{font-size:24px;font-weight:800;letter-spacing:-.025em;line-height:1.18;color:var(--ink);margin:0}
+.dict-pron{display:flex;align-items:center;gap:8px;margin-top:8px}
+.spk-btn{width:32px;height:32px;border-radius:50%;border:1px solid color-mix(in srgb,var(--acc) 25%,transparent);background:var(--accs);color:var(--acc);display:grid;place-items:center;cursor:pointer;flex:none;transition:transform .2s var(--spring),background .15s,color .15s}
+.spk-btn:hover{background:var(--acc);color:var(--acc-ink);transform:scale(1.08)}
+.spk-btn:active{transform:scale(.92)}
+.spk-btn svg{width:16px;height:16px}
+.dict-ipa{font-size:15px;color:var(--mute);letter-spacing:.01em}
+.dict-pos-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
+.dict-pos{font-size:14.5px;font-weight:800;color:var(--ink)}
+.dict-usage-pill{display:inline-flex;align-items:center;font-size:12.5px;font-weight:600;padding:3px 10px;border-radius:99px;background:var(--accs);color:var(--acc);line-height:1.35}
+.dict-forms{font-size:13px;color:var(--mute);margin-top:7px;line-height:1.45}
+.dict-senses{margin:12px 0 0;padding:0 0 0 20px;display:flex;flex-direction:column;gap:6px}
+.dict-senses li{font-size:15px;line-height:1.5;color:var(--ink);padding-left:2px}
+.dict-example{margin:10px 0 0 10px;padding:4px 0 4px 12px;border-left:2.5px solid var(--line);font-size:14.2px;line-height:1.5;color:var(--mute);font-style:italic}
+.dict-ctx{margin-top:12px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:10px 12px;font-size:13.5px;line-height:1.5;color:var(--ink)}
+.dict-ctx small{display:block;font-size:11.5px;font-weight:700;color:var(--acc);text-transform:uppercase;letter-spacing:.03em;margin-bottom:4px}
+.dict-id{display:flex;align-items:baseline;gap:8px;margin-top:12px;font-size:13.8px;color:var(--mute);line-height:1.45}
+.id-tag{display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:800;letter-spacing:.04em;padding:2px 6px;border-radius:6px;background:var(--soft);border:1px solid var(--line);color:var(--mute);flex:none}
+.dict-empty-note{margin-top:14px;padding-top:12px;border-top:1px dashed var(--line);font-size:14px;font-style:italic;color:var(--mute);line-height:1.5}
+.dict-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.dict-foot .btn.danger{margin-left:auto}
+.inline-box{margin-top:14px;padding:14px;background:var(--bg);border:1px solid var(--line);border-radius:13px}
 </style>
 </head>
 <body>
 <nav class="tabbar" id="tabs" aria-label="Main navigation"></nav>
 <div id="player" hidden></div>
 <main id="app"></main>
-<script src="bank.js"></script>
-<script src="app.js"></script>
-<script type="module" src="sync.js"></script>
+<script src="bank.js?v=13"></script>
+<script src="app.js?v=13"></script>
+<script type="module" src="sync.js?v=13"></script>
 <script>
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>

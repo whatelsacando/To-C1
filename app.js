@@ -546,8 +546,19 @@ const ICON = {
   read: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h6a3 3 0 0 1 3 3v11a2 2 0 0 0-2-2H3zM21 5h-6a3 3 0 0 0-3 3v11a2 2 0 0 1 2-2h7z"/></svg>',
   write: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/></svg>',
   log: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>',
-  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>'
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  speaker: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>'
 };
+const POS_OPTIONS = ['', 'verb', 'noun', 'adjective', 'adverb', 'phrase / idiom', 'collocation', 'preposition'];
+function speakWord(word) {
+  if (!('speechSynthesis' in window)) return toast('Pronunciation audio is not supported in this browser.');
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(String(word || ''));
+    u.lang = 'en-US'; u.rate = 0.92;
+    window.speechSynthesis.speak(u);
+  } catch { toast('Could not play pronunciation.'); }
+}
 const TABS = [['home', 'Home'], ['read', 'Reading'], ['write', 'Write'], ['log', 'Notes']];
 const header = (title, sub, brand, rightHtml = '') => `<div class="head"><div class="head-title">${brand ? '<img src="icon-180.png" alt="English Coach" class="brand-ico mob-only">' : ''}<div class="${brand ? 'head-text' : ''}"><h1>${esc(title)}</h1>${sub ? `<p class="sub" style="${brand ? '' : 'margin-bottom:0'}">${esc(sub)}</p>` : ''}</div></div><div class="head-actions">${rightHtml}<button class="icon mob-only" data-a="go-set" aria-label="Settings">${ICON.gear}</button></div></div>`;
 const backBtn = label => `<button class="back" data-a="back">‹ ${esc(label || 'Back')}</button>`;
@@ -1204,7 +1215,100 @@ function viewWrite() {
   </div></div>`;
 }
 
-/* ---------- Screen: Notes (2-Column Grid on Desktop) ---------- */
+/* ---------- Screen: Notes (Error Log + Bing/Word Dictionary Vocabulary) ---------- */
+const vocabSenses = v => (Array.isArray(v.senses) && v.senses.length) ? v.senses : (v.meaning ? [v.meaning] : []);
+const vocabUsage = v => v.usage || v.note || '';
+
+function renderDictForm(prefix, data, isInline) {
+  const v = data || {term: '', syllables: '', pos: '', ipa: '', usage: '', forms: '', senses: [], example: '', idn: ''};
+  const sensesText = vocabSenses(v).join('\n');
+  const usageVal = vocabUsage(v);
+  return `<div class="${isInline ? 'inline-box' : 'form-panel'}">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px">
+      <b style="font-size:15px">${isInline ? 'Edit dictionary entry' : 'Add word with manual definition'}</b>
+      ${isInline && SET.key ? `<button type="button" class="btn ghost sm" data-a="v-fill" data-id="${v.id}" ${V.busy ? 'disabled' : ''}>Auto-fill AI</button>` : ''}
+    </div>
+    <div class="form-grid-2">
+      <div><label class="fl" for="${prefix}-term">Word / phrase *</label><input id="${prefix}-term" placeholder="e.g. declutter" value="${esc(v.term)}"></div>
+      <div><label class="fl" for="${prefix}-syl">Syllables (optional)</label><input id="${prefix}-syl" placeholder="e.g. de·clut·ter" value="${esc(v.syllables || '')}"></div>
+    </div>
+    <div class="form-grid-2">
+      <div><label class="fl" for="${prefix}-pos">Part of speech</label><select id="${prefix}-pos">${POS_OPTIONS.map(p => `<option value="${esc(p)}" ${(v.pos || '') === p ? 'selected' : ''}>${p ? p : '— Select —'}</option>`).join('')}</select></div>
+      <div><label class="fl" for="${prefix}-ipa">Phonetic / IPA</label><input id="${prefix}-ipa" placeholder="e.g. /ˌdiːˈklʌt.ər/" value="${esc(v.ipa || '')}"></div>
+    </div>
+    <div class="form-field"><label class="fl" for="${prefix}-usage">Often used with / usage note</label><input id="${prefix}-usage" placeholder="e.g. often used with: home, workspace · neutral" value="${esc(usageVal)}"></div>
+    <div class="form-field"><label class="fl" for="${prefix}-forms">Word forms (optional)</label><input id="${prefix}-forms" placeholder="e.g. decluttered (past tense) · decluttered (past participle)" value="${esc(v.forms || '')}"></div>
+    <div class="form-field"><label class="fl" for="${prefix}-senses">Definition (1 sense per line)</label><textarea id="${prefix}-senses" placeholder="remove unnecessary items from (an untidy or overcrowded place)">${esc(sensesText)}</textarea></div>
+    <div class="form-field"><label class="fl" for="${prefix}-ex">Example sentence</label><input id="${prefix}-ex" placeholder="e.g. There's no better time to declutter your home." value="${esc(v.example || '')}"></div>
+    <div class="form-field" style="margin-bottom:0"><label class="fl" for="${prefix}-idn">Indonesian meaning (optional)</label><input id="${prefix}-idn" placeholder="e.g. merapikan dengan menyingkirkan barang tak perlu" value="${esc(v.idn || '')}"></div>
+    <div class="form-actions">
+      <button type="button" class="btn sm" data-a="${isInline ? 'v-edit-save' : 'v-add-full-save'}" ${isInline ? `data-id="${v.id}"` : ''}>Save</button>
+      <button type="button" class="btn ghost sm" data-a="${isInline ? 'v-edit-cancel' : 'v-add-full-cancel'}">Cancel</button>
+    </div>
+  </div>`;
+}
+
+function readDictForm(prefix) {
+  const term = ($('#' + prefix + '-term')?.value || '').trim();
+  const syllables = ($('#' + prefix + '-syl')?.value || '').trim();
+  const pos = ($('#' + prefix + '-pos')?.value || '').trim();
+  const ipa = ($('#' + prefix + '-ipa')?.value || '').trim();
+  const usage = ($('#' + prefix + '-usage')?.value || '').trim();
+  const forms = ($('#' + prefix + '-forms')?.value || '').trim();
+  const sensesRaw = ($('#' + prefix + '-senses')?.value || '').trim();
+  const senses = sensesRaw ? sensesRaw.split(/\n+/).map(x => x.trim()).filter(Boolean) : [];
+  const example = ($('#' + prefix + '-ex')?.value || '').trim();
+  const idn = ($('#' + prefix + '-idn')?.value || '').trim();
+  return {term, syllables, pos, ipa, usage, forms, senses, meaning: senses[0] || '', note: usage, example, idn};
+}
+
+function renderVocabCard(v) {
+  const senses = vocabSenses(v);
+  const usage = vocabUsage(v);
+  const hasDef = senses.length > 0 || !!v.pos || !!v.idn;
+  const isEditing = V.tmp.vedit === v.id;
+  const isUsing = V.tmp.vuse === v.id;
+  const showCtx = v.ctx && (v.mat || v.ctx !== v.example);
+
+  return `<article class="dict-card">
+    <h3 class="dict-headword">${esc(v.syllables || v.term)}</h3>
+    <div class="dict-pron">
+      <button type="button" class="spk-btn" data-a="v-speak" data-w="${esc(v.term)}" aria-label="Pronounce ${esc(v.term)}" title="Listen">${ICON.speaker}</button>
+      <span class="dict-ipa">${v.ipa ? esc(v.ipa) : 'Listen'}</span>
+    </div>
+    ${!isEditing && hasDef ? `
+      ${(v.pos || usage) ? `<div class="dict-pos-row">
+        ${v.pos ? `<span class="dict-pos">${esc(v.pos)}</span>` : ''}
+        ${usage ? `<span class="dict-usage-pill">${esc(usage)}</span>` : ''}
+      </div>` : ''}
+      ${v.forms ? `<div class="dict-forms">${esc(v.forms)}</div>` : ''}
+      ${senses.length ? `<ol class="dict-senses">${senses.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
+      ${v.example ? `<blockquote class="dict-example">“${esc(v.example)}”</blockquote>` : ''}
+      ${showCtx ? `<div class="dict-ctx"><small>From reading${v.mat ? ' (' + esc(v.mat.slice(0, 34)) + (v.mat.length > 34 ? '…' : '') + ')' : ''}:</small>“${esc(v.ctx)}”</div>` : ''}
+      ${v.idn ? `<div class="dict-id"><span class="id-tag">ID</span><span>${esc(v.idn)}</span></div>` : ''}
+    ` : ''}
+    ${!isEditing && !hasDef ? `<div class="dict-empty-note">No definition yet — add your own or fill with AI below.${showCtx ? `<div class="dict-ctx" style="font-style:normal;margin-top:10px"><small>From reading${v.mat ? ' (' + esc(v.mat.slice(0, 34)) + (v.mat.length > 34 ? '…' : '') + ')' : ''}:</small>“${esc(v.ctx)}”</div>` : ''}</div>` : ''}
+    ${isEditing ? renderDictForm('ed', v, true) : ''}
+    ${isUsing ? `<div class="inline-box">
+      <label class="fl" for="vuse-ta">Write your own sentence using "${esc(v.term)}"</label>
+      <textarea id="vuse-ta" data-in="vuse" rows="2" style="min-height:76px" placeholder="Try using it in a work, tech, or IELTS context...">${esc(V.tmp.vuseText || '')}</textarea>
+      <div class="form-actions" style="margin-top:10px;padding-top:10px">
+        <button type="button" class="btn sm" data-a="v-use-check" data-id="${v.id}" ${V.busy ? 'disabled' : ''}>Check sentence</button>
+        <button type="button" class="btn ghost sm" data-a="v-use-close">Close</button>
+      </div>
+      ${V.tmp.vuseFb ? `<div style="margin-top:10px">${fbHtml(V.tmp.vuseFb)}</div>` : ''}
+    </div>` : ''}
+    ${!isEditing ? `<div class="dict-foot">
+      ${hasDef
+        ? `<button type="button" class="btn ghost sm" data-a="v-edit" data-id="${v.id}">Edit</button>
+           ${SET.key ? `<button type="button" class="btn line sm" data-a="v-use" data-id="${v.id}">Use in a sentence</button>` : ''}`
+        : `<button type="button" class="btn sm" data-a="v-edit" data-id="${v.id}">Add definition</button>
+           <button type="button" class="btn line sm" data-a="v-fill" data-id="${v.id}" ${!SET.key || V.busy ? 'disabled' : ''}>Fill with AI</button>`}
+      <button type="button" class="btn danger sm" data-a="v-del" data-id="${v.id}">Delete</button>
+    </div>` : ''}
+  </article>`;
+}
+
 function viewLog() {
   const m = V.tmp.logMode || 'err';
   const q = S.quizzes.log;
@@ -1230,17 +1334,13 @@ function viewLog() {
       ${l.why ? `<p class="r" style="margin:6px 0 0">${esc(l.why)}</p>` : ''}
       <div class="meta-row" style="margin-top:auto;padding-top:10px"><span class="note">Last seen ${esc(fmtDate(l.last))}</span><button class="btn danger sm" data-a="log-del" data-id="${l.id}">Delete</button></div></div>`).join('')}</div>` : '<div class="empty">Your error log is empty. Save missed questions from any Quiz Review, or get AI feedback in Write, Opinion, Paraphrase, or the daily session.</div>'}`;
   } else {
-    body = `<div class="card"><label class="f" style="margin-top:0">Add word or phrase</label><div style="display:flex;gap:8px"><input id="v-new" placeholder="e.g. sought-after"><button class="btn" data-a="v-add" style="flex:none">Save</button></div></div>
+    toolbarActs = `<button type="button" class="btn sm" data-a="v-add-full-toggle">${V.tmp.vaddForm ? 'Close form' : '+ Add with definition'}</button>`;
+    body = `<div class="quick-add-card"><div class="quick-add-row"><input id="v-new" placeholder="e.g. declutter, sought-after, nuance"><button type="button" class="btn ghost" data-a="v-add" style="flex:none">Quick save</button></div></div>
+    ${V.tmp.vaddForm ? renderDictForm('add', null, false) : ''}
     ${busyHtml()}${errHtml()}
-    ${S.vocab.length ? `<div class="cards-grid">${S.vocab.slice().reverse().map(v => `<div class="card"><h3>${esc(v.term)}</h3>
-      ${v.meaning ? `<p class="r" style="margin:4px 0">${esc(v.meaning)}${v.idn ? ' · <i>' + esc(v.idn) + '</i>' : ''}</p>` : ''}
-      ${v.ctx ? `<p style="font-size:14.5px;margin:4px 0">“${esc(v.ctx)}”</p>` : ''}
-      ${v.example && v.example !== v.ctx ? `<p style="font-size:14.5px;margin:4px 0">“${esc(v.example)}”</p>` : ''}
-      ${v.note ? `<p class="note" style="margin:4px 0">${esc(v.note)}</p>` : ''}
-      ${V.tmp.vuse === v.id ? `<label class="f">Write your own sentence using "${esc(v.term)}"</label><textarea data-in="vuse" rows="2" style="min-height:76px">${esc(V.tmp.vuseText || '')}</textarea>${V.tmp.vuseFb ? fbHtml(V.tmp.vuseFb) : `<div class="row"><button class="btn sm" data-a="v-use-check" data-id="${v.id}" ${V.busy ? 'disabled' : ''}>Check sentence</button></div>`}` : ''}
-      <div class="row" style="margin-top:auto;padding-top:10px">${!v.meaning ? `<button class="btn line sm" data-a="v-fill" data-id="${v.id}" ${!SET.key || V.busy ? 'disabled' : ''}>Fill definition (AI)</button>` : ''}${SET.key && V.tmp.vuse !== v.id ? `<button class="btn line sm" data-a="v-use" data-id="${v.id}">Use in a sentence</button>` : ''}<button class="btn danger sm" data-a="v-del" data-id="${v.id}" style="flex:0 0 auto">Delete</button></div></div>`).join('')}</div>` : '<div class="empty">No vocabulary saved yet. Highlight words while reading an article or add them above.</div>'}`;
+    ${S.vocab.length ? `<div class="vocab-grid">${S.vocab.slice().reverse().map(renderVocabCard).join('')}</div>` : '<div class="empty">No vocabulary saved yet. Highlight words while reading an article, quick save a word above, or add a full dictionary entry.</div>'}`;
   }
-  return `<div class="shell">${header('Notes', 'Your personal error log and vocabulary bank')}
+  return `<div class="shell">${header('Notes', 'Your personal error log and dictionary-style vocabulary bank')}
   <div class="toolbar-row">
     <div class="seg"><button aria-pressed="${m === 'err'}" data-a="log-mode" data-v="err">Errors (${S.log.length})</button><button aria-pressed="${m === 'voc'}" data-a="log-mode" data-v="voc">Vocabulary (${S.vocab.length})</button></div>
     ${toolbarActs ? `<div class="toolbar-acts">${toolbarActs}</div>` : ''}
@@ -1352,7 +1452,7 @@ function render() {
   const t = V.tab;
   const html = t === 'set' ? viewSet() : t === 'home' ? viewHome() : t === 'read' ? viewRead() : t === 'write' ? viewWrite() : viewLog();
   $('#app').innerHTML = html;
-  const counts = {read: S.mats.length + BOOKS.length, log: S.log.length};
+  const counts = {read: S.mats.length + BOOKS.length, log: S.log.length + S.vocab.length};
   $('#tabs').innerHTML = `
     <div class="side-brand">
       <img src="icon-180.png" alt="English Coach">
@@ -1705,7 +1805,7 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     });
     render();
   },
-  'vlist-save': el => { const v = V.tmp.vlist[+el.dataset.i]; const m = S.mats.find(x => x.id === V.view.id); S.vocab.push({id: uid(), term: v.term, meaning: v.meaning, idn: v.id, example: v.example, ctx: v.example, note: v.note, date: today(), mat: m && m.title}); v.saved = true; save(); render(); },
+  'vlist-save': el => { const v = V.tmp.vlist[+el.dataset.i]; const m = S.mats.find(x => x.id === V.view.id); S.vocab.push({id: uid(), term: v.term, senses: v.meaning ? [v.meaning] : [], meaning: v.meaning || '', idn: v.id || '', example: v.example || '', ctx: v.example || '', usage: v.note || '', note: v.note || '', date: today(), mat: m && m.title}); v.saved = true; save(); render(); },
   'para-check': el => {
     const i = +el.dataset.i, P = V.tmp.para, ans = (P.ans[i] || '').trim();
     if (!ans) return toast('Write your paraphrase first.');
@@ -1755,7 +1855,7 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     run('Reviewing your writing...', async () => { W.fb = await aiCorrect([text], task); S.writes.push({d: today(), text: text.slice(0, 3000), fb: W.fb}); if (S.writes.length > 30) S.writes.shift(); save(); });
   },
   // Notes
-  'log-mode': el => { clearRunState(); V.tmp.logMode = el.dataset.v; V.tmp.logQuiz = false; render(); },
+  'log-mode': el => { clearRunState(); V.tmp.logMode = el.dataset.v; V.tmp.logQuiz = false; V.tmp.vaddForm = false; V.tmp.vedit = null; V.tmp.vuse = null; render(); },
   'log-add': () => { V.tmp.logAdd = !V.tmp.logAdd; render(); },
   'log-add-save': () => {
     const w = $('#la-wrong').value.trim(), r = $('#la-right').value.trim(); if (!w || !r) return toast('Enter both incorrect and correct versions.');
@@ -1769,14 +1869,58 @@ Write in English, plain text, max 230 words: (1) an honest analysis of the error
     if (!SET.key) { newQuiz('log', shuffle(pickBank(cats.length ? cats : weakestCats().slice(0, 2), 5))); V.tmp.logQuiz = true; return render(); }
     run('Generating drill from error log...', async () => { newQuiz('log', await aiItems(5, cats.length ? cats : weakestCats().slice(0, 2), {patterns: top.map(l => `${l.pattern} (e.g. "${l.wrong}" -> "${l.right}")`)})); V.tmp.logQuiz = true; });
   },
-  'v-add': () => { const t = $('#v-new').value.trim(); if (!t) return; S.vocab.push({id: uid(), term: t, ctx: '', meaning: '', date: today()}); save(); render(); },
-  'v-del': el => { S.vocab = S.vocab.filter(v => v.id !== el.dataset.id); save(); render(); },
-  'v-fill': el => run('Looking up definition...', async () => {
-    const v = S.vocab.find(x => x.id === el.dataset.id);
-    const r = await gemini({json: true, prompt: `Explain the English word/phrase "${v.term}"${v.ctx ? ' as used in: "' + v.ctx + '"' : ''}. Return JSON: {"meaning":"simple English definition","id":"Indonesian equivalent","example":"one natural example sentence about work, research or technology","note":"common collocations, preposition, or register (formal/informal)"}`});
-    Object.assign(v, {meaning: r.meaning || '', idn: r.id || '', example: r.example || '', note: r.note || ''}); save();
+  'v-add': () => {
+    const t = $('#v-new').value.trim(); if (!t) return toast('Type a word or phrase first.');
+    S.vocab.push({id: uid(), term: t, syllables: '', ipa: '', pos: '', usage: '', forms: '', senses: [], meaning: '', example: '', ctx: '', note: '', idn: '', date: today()});
+    save(); render(); toast('Added "' + t + '" — add your own definition or fill with AI.');
+  },
+  'v-add-full-toggle': () => { V.tmp.vaddForm = !V.tmp.vaddForm; V.tmp.vedit = null; render(); },
+  'v-add-full-cancel': () => { V.tmp.vaddForm = false; render(); },
+  'v-add-full-save': () => {
+    const f = readDictForm('add');
+    if (!f.term) return toast('Word / phrase is required.');
+    S.vocab.push(Object.assign({id: uid(), ctx: '', mat: '', date: today()}, f));
+    V.tmp.vaddForm = false; save(); render(); toast('Saved "' + f.term + '" to Vocabulary.');
+  },
+  'v-edit': el => { V.tmp.vedit = el.dataset.id; V.tmp.vuse = null; V.tmp.vaddForm = false; render(); },
+  'v-edit-cancel': () => { V.tmp.vedit = null; render(); },
+  'v-edit-save': el => {
+    const v = S.vocab.find(x => x.id === el.dataset.id); if (!v) return;
+    const f = readDictForm('ed');
+    if (!f.term) return toast('Word / phrase cannot be empty.');
+    Object.assign(v, f);
+    V.tmp.vedit = null; save(); render(); toast('Updated "' + v.term + '".');
+  },
+  'v-speak': el => speakWord(el.dataset.w),
+  'v-del': el => {
+    S.vocab = S.vocab.filter(v => v.id !== el.dataset.id);
+    if (V.tmp.vedit === el.dataset.id) V.tmp.vedit = null;
+    if (V.tmp.vuse === el.dataset.id) V.tmp.vuse = null;
+    save(); render();
+  },
+  'v-fill': el => run('Looking up dictionary entry...', async () => {
+    const v = S.vocab.find(x => x.id === el.dataset.id); if (!v) return;
+    const r = await gemini({json: true, prompt: `Create a concise learner's dictionary entry for the English word or phrase "${v.term}"${v.ctx ? ' as used in: "' + v.ctx + '"' : ''}.
+Return JSON: {"syllables":"syllable-dotted headword like de·clut·ter (or same as term if phrase)","ipa":"IPA pronunciation like /ˌdiːˈklʌt.ər/","pos":"one of: verb, noun, adjective, adverb, phrase / idiom, collocation, preposition","usage":"short collocation and register pill like: often used with: risk, impact · formal","forms":"key inflections if helpful like: mitigated (past) · mitigating (present participle), or empty string","senses":["clear B2/C1 English definition 1","optional definition 2 if distinct"],"example":"one natural example sentence about work, research, technology or everyday life","id":"natural Indonesian equivalent"}`});
+    const senses = Array.isArray(r.senses) ? r.senses.map(x => String(x || '').trim()).filter(Boolean) : (r.meaning ? [String(r.meaning).trim()] : []);
+    const usage = r.usage || r.note || '';
+    Object.assign(v, {
+      syllables: r.syllables || v.syllables || '',
+      ipa: r.ipa || v.ipa || '',
+      pos: r.pos || v.pos || '',
+      usage,
+      forms: r.forms || '',
+      senses,
+      meaning: senses[0] || v.meaning || '',
+      note: usage,
+      example: r.example || v.example || '',
+      idn: r.id || v.idn || ''
+    });
+    V.tmp.vedit = null;
+    save(); toast('Dictionary card filled.');
   }),
-  'v-use': el => { V.tmp.vuse = el.dataset.id; V.tmp.vuseText = ''; V.tmp.vuseFb = null; render(); },
+  'v-use': el => { V.tmp.vuse = V.tmp.vuse === el.dataset.id ? null : el.dataset.id; V.tmp.vedit = null; V.tmp.vuseText = ''; V.tmp.vuseFb = null; render(); },
+  'v-use-close': () => { V.tmp.vuse = null; V.tmp.vuseFb = null; render(); },
   'v-use-check': el => {
     const v = S.vocab.find(x => x.id === el.dataset.id), t = (V.tmp.vuseText || '').trim(); if (!t) return toast('Write your sentence first.');
     run('Checking your sentence...', async () => { V.tmp.vuseFb = await aiCorrect([t], `Vocabulary practice: the learner used "${v.term}" in an original sentence. Check grammar, and in "overall" say whether "${v.term}" is used naturally and correctly (meaning, collocation, register).`); });
